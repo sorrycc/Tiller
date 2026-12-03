@@ -174,13 +174,20 @@ final class ProfileContext {
         controller.onClose = { [weak self] in self?.close() }
         window = controller
         controller.showProfile(name: Profiles.all.count > 1 ? name : nil)
-        host.showWindow(nil)
-        host.window?.makeKeyAndOrderFront(nil)
+        // A profile opened out of sight, as `tiller` opens one, leaves the
+        // window and app in front as they are; one with a window of its own
+        // goes behind them.
+        if reveal {
+            host.showWindow(nil)
+            host.window?.makeKeyAndOrderFront(nil)
+        } else if host.window?.isVisible != true {
+            host.window?.orderBack(nil)
+        }
         if !control.start() {
             NSLog("Tiller: control socket for profile %@ unavailable, agent tools will not work", id)
         }
         scheduler.start()
-        NSApp.activate()
+        if reveal { NSApp.activate() }
         NotificationCenter.default.post(name: .profileDidOpen, object: self)
     }
 

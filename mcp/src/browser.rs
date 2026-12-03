@@ -84,11 +84,7 @@ impl Browser {
         match name {
             "list_tabs" => json_out(self.request("tabs.list", json!({}))?),
             "new_tab" => {
-                let mut params = json!({ "select": !args["background"].as_bool().unwrap_or(false) });
-                if let Some(url) = args["url"].as_str() {
-                    params["url"] = json!(url);
-                }
-                let info = self.request("tabs.new", params)?;
+                let info = self.request("tabs.new", new_tab_params(args))?;
                 let id = info["id"].as_i64().ok_or("the app did not return a tab id")?;
                 json_out(self.wait_for_load(id)?)
             }
@@ -672,6 +668,28 @@ fn launch(id: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// What `tabs.new` gets for a new_tab call. A new tab opens behind the
+/// selected one unless `select` is true; `background: false`, from before
+/// that was the default, still selects it. `group` names the tab group it
+/// joins, else TILLER_GROUP does; without either the app picks the chat's
+/// group, or the shared one.
+pub fn new_tab_params(args: &Value) -> Value {
+    new_tab_params_with(args, env_var("TILLER_GROUP"))
+}
+
+fn new_tab_params_with(args: &Value, env_group: Option<String>) -> Value {
+    let select = args["select"].as_bool().or_else(|| args["background"].as_bool().map(|b| !b)).unwrap_or(false);
+    let mut params = json!({ "select": select });
+    if let Some(url) = args["url"].as_str() {
+        params["url"] = json!(url);
+    }
+    let group = args["group"].as_str().map(str::trim).filter(|g| !g.is_empty()).map(str::to_owned).or(env_group);
+    if let Some(group) = group {
+        params["group"] = json!(group);
+    }
+    params
+}
+
 fn json_out(value: Value) -> Result<Output, String> {
     Ok(Output::Json(value))
 }
@@ -683,5 +701,34 @@ fn target(args: &Value) -> Result<Value, String> {
         (Value::Number(n), _) => Ok(json!({ "ref": n.to_string() })),
         (_, Some(s)) => Ok(json!({ "selector": s })),
         _ => Err("give either ref or selector".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_tab_opens_in_the_background_by_default() {
+        assert_eq!(new_tab_params_with(&json!({}), None), json!({ "select": false }));
+        assert_eq!(new_tab_params_with(&json!({ "url": "a.com" }), None), json!({ "select": false, "url": "a.com" }));
+    }
+
+    #[test]
+    fn new_tab_selects_when_asked() {
+        assert_eq!(new_tab_params_with(&json!({ "select": true }), None)["select"], true);
+        // background as callers passed it before background was the default.
+        assert_eq!(new_tab_params_with(&json!({ "background": false }), None)["select"], true);
+        assert_eq!(new_tab_params_with(&json!({ "background": true }), None)["select"], false);
+        // select wins over background.
+        assert_eq!(new_tab_params_with(&json!({ "select": false, "background": false }), None)["select"], false);
+    }
+
+    #[test]
+    fn new_tab_group_comes_from_the_call_then_the_environment() {
+        assert_eq!(new_tab_params_with(&json!({ "group": " docs " }), Some("env".into()))["group"], "docs");
+        assert_eq!(new_tab_params_with(&json!({}), Some("env".into()))["group"], "env");
+        assert_eq!(new_tab_params_with(&json!({ "group": "" }), Some("env".into()))["group"], "env");
+        assert!(new_tab_params_with(&json!({}), None).get("group").is_none());
     }
 }

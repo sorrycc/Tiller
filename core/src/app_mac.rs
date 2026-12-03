@@ -94,6 +94,22 @@ pub fn install() -> bool {
     NSApp(mtm).isKindOfClass(TillerApplication::class())
 }
 
+/// Puts the window holding `view`, a browser's `NSView`, in front without
+/// making it key or activating the app, so the keyboard stays where it was.
+pub fn show_window_of_without_focus(view: *mut std::ffi::c_void) {
+    if view.is_null() {
+        return;
+    }
+    let view = view.cast::<AnyObject>();
+    // SAFETY: CEF hands out the browser's live NSView, on the main thread.
+    unsafe {
+        let window: *mut AnyObject = msg_send![view, window];
+        if !window.is_null() {
+            let _: () = msg_send![window, orderFront: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
 /// Takes the window holding `view`, a browser's `NSView`, off the screen.
 pub fn hide_window_of(view: *mut std::ffi::c_void) {
     if view.is_null() {

@@ -22,13 +22,13 @@ pub fn failed(message: impl Into<String>) -> Error {
 const VALUED: &[&str] = &[
     "profile", "tab", "selector", "max-chars", "max-steps", "output", "limit", "agent", "model", "effort", "context",
     "tools", "chat", "name", "prompt", "every", "daily", "weekdays", "cron", "camera", "microphone", "username", "from",
-    "only", "max-matches",
+    "only", "max-matches", "group",
 ];
 
 /// Options that are on or off.
 const SWITCHES: &[&str] = &[
     "append", "submit", "background", "viewport", "read", "json", "all", "others", "right", "fast", "no-fast", "no-wait",
-    "show", "hide", "no-open", "on", "off", "make", "help",
+    "show", "hide", "no-open", "on", "off", "make", "help", "select",
 ];
 
 #[derive(Default)]

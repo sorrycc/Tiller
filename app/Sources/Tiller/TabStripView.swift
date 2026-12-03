@@ -9,6 +9,8 @@ protocol TabStripDelegate: AnyObject {
     func tabStripNewTab(_ strip: TabStripView)
     /// The menu for a right-click on `tab`.
     func tabStrip(_ strip: TabStripView, menuFor tab: Tab) -> NSMenu?
+    /// The menu of a tab group's header.
+    func tabStrip(_ strip: TabStripView, menuFor group: TabGroup) -> NSMenu?
 }
 
 /// The tabs, as a row in the toolbar or a column in the sidebar. In a row,
@@ -16,7 +18,8 @@ protocol TabStripDelegate: AnyObject {
 /// Crowded tabs drop their titles and show only the icon; past that the row
 /// scrolls to keep the selected tab in view. In a column, each tab is a row
 /// as wide as the sidebar, a New Tab row follows the last one, and the column
-/// scrolls. Tabs can be dragged to reorder them.
+/// scrolls. Tabs can be dragged to reorder them. A tab group's tabs carry
+/// its color, after a header with its title.
 final class TabStripView: NSView {
     enum Orientation {
         case horizontal
@@ -41,10 +44,13 @@ final class TabStripView: NSView {
     static let titleMinWidth: CGFloat = 104
     private static let minTabWidth: CGFloat = 34
     private static let rowHeight: CGFloat = 34
+    private static let headerHeight: CGFloat = 22
     private static let animationDuration = Theme.Duration.slide
     private static let edgeFadeLength: CGFloat = 16
 
     private var items: [TabItemView] = []
+    /// The header before each group's first tab, by group.
+    private var headers: [ObjectIdentifier: TabGroupHeaderView] = [:]
     private var selectedItem: TabItemView?
     /// How far the row is scrolled when the tabs don't fit.
     private var scrollOffset: CGFloat = 0
@@ -108,7 +114,10 @@ final class TabStripView: NSView {
         }
         // Selection changes redraw the two tabs concerned on their own; a tab
         // whose title or icon changed came through `refresh(_:)` already.
-        for item in items { item.isSelected = item === selectedItem }
+        for item in items {
+            item.isSelected = item === selectedItem
+            item.refreshGroup()
+        }
         added.forEach { $0.refresh() }
         let animate = window != nil && !items.isEmpty && (added.count < items.count || !existing.isEmpty)
         layoutItems(animated: animate, fadeIn: animate ? added : [])
@@ -171,7 +180,7 @@ final class TabStripView: NSView {
 
     // MARK: Layout
 
-    private var isVertical: Bool { orientation == .vertical }
+    fileprivate var isVertical: Bool { orientation == .vertical }
     private var spacing: CGFloat { isVertical ? 2 : 4 }
     /// The room along the row or column.
     private var extent: CGFloat { isVertical ? bounds.height : bounds.width }
@@ -181,18 +190,55 @@ final class TabStripView: NSView {
         if isVertical { return Self.rowHeight }
         if let frozenLength { return frozenLength }
         let count = CGFloat(max(1, items.count))
-        let fit = (bounds.width - spacing * (count - 1)) / count
+        let headings = groupStarts().reduce(0) { $0 + headerLength($1.group) + spacing }
+        let fit = (bounds.width - headings - spacing * (count - 1)) / count
         return min(Self.maxTabWidth, max(Self.minTabWidth, fit)).rounded(.down)
     }
 
     /// The tabs, and a column's New Tab row, take more room than there is.
-    private var overflows: Bool {
-        let slots = CGFloat(items.count + (isVertical ? 1 : 0))
-        return slots * (tabLength + spacing) - spacing > extent
+    private var overflows: Bool { plan(length: tabLength).total > extent }
+
+    /// Where each tab and each group's header start along the row or
+    /// column, and how long the lot is with a column's New Tab row.
+    private struct Plan {
+        var starts: [CGFloat] = []
+        var headers: [(group: TabGroup, start: CGFloat, length: CGFloat)] = []
+        /// Where a column's New Tab row starts.
+        var end: CGFloat = 0
+        var total: CGFloat = 0
     }
 
-    private func slot(_ index: Int, length: CGFloat) -> NSRect {
-        let position = CGFloat(index) * (length + spacing) - scrollOffset
+    /// The tabs that start a group, which a header comes before.
+    private func groupStarts() -> [(index: Int, group: TabGroup)] {
+        items.indices.compactMap { index in
+            guard let group = items[index].tab.group, index == 0 || items[index - 1].tab.group !== group else { return nil }
+            return (index, group)
+        }
+    }
+
+    private func headerLength(_ group: TabGroup) -> CGFloat {
+        isVertical ? Self.headerHeight : TabGroupHeaderView.width(for: group)
+    }
+
+    private func plan(length: CGFloat) -> Plan {
+        var plan = Plan()
+        var position: CGFloat = 0
+        for (index, item) in items.enumerated() {
+            if let group = item.tab.group, index == 0 || items[index - 1].tab.group !== group {
+                let header = headerLength(group)
+                plan.headers.append((group, position, header))
+                position += header + spacing
+            }
+            plan.starts.append(position)
+            position += length + spacing
+        }
+        plan.end = position
+        plan.total = position + (isVertical ? length + spacing : 0) - spacing
+        return plan
+    }
+
+    private func rect(_ start: CGFloat, length: CGFloat) -> NSRect {
+        let position = start - scrollOffset
         return isVertical
             ? NSRect(x: 0, y: position, width: bounds.width, height: length)
             : NSRect(x: position, y: 0, width: length, height: bounds.height)
@@ -207,13 +253,13 @@ final class TabStripView: NSView {
         let length = tabLength
         let extent = extent
         let compact = (isVertical ? bounds.width : length) < Self.titleMinWidth
-        let slots = items.count + (isVertical ? 1 : 0)
-        let total = CGFloat(slots) * (length + spacing) - spacing
+        let plan = plan(length: length)
+        let total = plan.total
         if total <= extent {
             scrollOffset = 0
         } else {
             if reveal, let selectedItem, let index = items.firstIndex(of: selectedItem) {
-                let start = CGFloat(index) * (length + spacing)
+                let start = plan.starts[index]
                 scrollOffset = min(max(scrollOffset, start + length - extent), start)
             }
             scrollOffset = min(max(0, scrollOffset), total - extent)
@@ -228,15 +274,44 @@ final class TabStripView: NSView {
         let culls = scrolledFrom != nil && !animated
         // A new tab fades in where it lands while the others make room.
         for item in fadeIn {
-            item.frame = slot(items.firstIndex(of: item) ?? 0, length: length)
+            item.frame = rect(plan.starts[items.firstIndex(of: item) ?? 0], length: length)
             item.fadeUp(duration: Self.animationDuration)
+        }
+        var unused = headers
+        var placed: [(TabGroupHeaderView, NSRect)] = []
+        for header in plan.headers {
+            let key = ObjectIdentifier(header.group)
+            let frame = rect(header.start, length: header.length)
+            let view: TabGroupHeaderView
+            if let existing = unused.removeValue(forKey: key) {
+                view = existing
+            } else {
+                view = TabGroupHeaderView(group: header.group)
+                view.onMenu = { [weak self, weak view] in
+                    guard let self, let group = view?.group else { return nil }
+                    return self.delegate?.tabStrip(self, menuFor: group)
+                }
+                headers[key] = view
+                addSubview(view, positioned: .below, relativeTo: nil)
+                view.frame = frame
+                if animated { view.fadeUp(duration: Self.animationDuration) }
+            }
+            view.update(count: items.filter { $0.tab.group === header.group }.count, vertical: isVertical, compact: compact)
+            placed.append((view, frame))
+        }
+        for (key, view) in unused {
+            headers[key] = nil
+            view.removeFromSuperview()
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? Self.animationDuration : 0
             context.allowsImplicitAnimation = animated
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            for (view, frame) in placed {
+                if animated { view.animator().frame = frame } else { view.frame = frame }
+            }
             for (index, item) in items.enumerated() where item !== drag?.item {
-                let frame = slot(index, length: length)
+                let frame = rect(plan.starts[index], length: length)
                 if culls, !item.frame.intersects(visible), !frame.intersects(visible) { continue }
                 item.isCompact = compact
                 item.closesOnTrailing = isVertical && !compact
@@ -249,7 +324,7 @@ final class TabStripView: NSView {
                 }
             }
             newTabRow.isCompact = compact
-            let frame = slot(items.count, length: length)
+            let frame = rect(plan.end, length: length)
             if animated {
                 newTabRow.animator().frame = frame
             } else {
@@ -307,7 +382,8 @@ final class TabStripView: NSView {
         }
         self.drag = drag
         let length = tabLength
-        let last = CGFloat(items.count - 1) * (length + spacing) - scrollOffset
+        let starts = plan(length: length).starts
+        let last = (starts.last ?? 0) - scrollOffset
         let position = min(max(-scrollOffset, drag.origin + delta), last)
         if isVertical {
             drag.item.frame.origin.y = position
@@ -315,7 +391,7 @@ final class TabStripView: NSView {
             drag.item.frame.origin.x = position
         }
         let center = position + length / 2 + scrollOffset
-        let to = min(items.count - 1, max(0, Int(center / (length + spacing))))
+        let to = min(items.count - 1, max(0, starts.lastIndex { $0 <= center } ?? 0))
         if to != from {
             items.insert(items.remove(at: from), at: to)
             layoutItems(animated: true, reveal: false)
@@ -375,6 +451,10 @@ final class TabItemView: NSView {
     /// A red dot on the icon's corner while the page records from the camera
     /// or microphone.
     private let captureDot = PassThroughView()
+    /// The tab group's color: a line under a row's tab, a bar beside a
+    /// column's.
+    private let groupMark = PassThroughView()
+    private var groupTitle: String?
     private let spinner = NSProgressIndicator()
     private let titleLabel = NSTextField(labelWithString: "")
     private let closeButton = HoverButton()
@@ -430,6 +510,10 @@ final class TabItemView: NSView {
         captureDot.wantsLayer = true
         captureDot.layer?.cornerRadius = Self.captureDotSize / 2
         captureDot.isHidden = true
+        groupMark.wantsLayer = true
+        groupMark.layer?.cornerRadius = 1
+        groupMark.isHidden = true
+        addSubview(groupMark)
 
         for view in [icon, spinner, titleLabel, closeButton, captureDot] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -472,10 +556,11 @@ final class TabItemView: NSView {
     func refresh() {
         let title = tab.displayTitle
         let capturing = tab.capturing.isEmpty ? "" : " – using your \(MediaDevice.names(tab.capturing))"
-        if titleLabel.stringValue != title || toolTip != title + capturing {
+        let grouped = tab.group.map { " – in \($0.title)" } ?? ""
+        if titleLabel.stringValue != title || toolTip != title + capturing + grouped {
             titleLabel.stringValue = title
-            toolTip = title + capturing
-            setAccessibilityLabel(title + capturing)
+            toolTip = title + capturing + grouped
+            setAccessibilityLabel(title + capturing + grouped)
         }
         icon.image = tab.favicon ?? Self.globe
         icon.contentTintColor = Theme.secondaryText
@@ -514,6 +599,25 @@ final class TabItemView: NSView {
     override func updateLayer() {
         super.updateLayer()
         updateAppearance() // layer colors don't follow light/dark changes on their own
+        groupMark.layer?.backgroundColor = tab.group?.nsColor.layerColor
+    }
+
+    /// Shows the tab's group, or that it has none, after it joined or left one.
+    func refreshGroup() {
+        groupMark.isHidden = tab.group == nil
+        groupMark.layer?.backgroundColor = tab.group?.nsColor.layerColor
+        if groupTitle != tab.group?.title {
+            groupTitle = tab.group?.title
+            refresh()
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        groupMark.frame = strip?.isVertical == true
+            ? NSRect(x: 1, y: 8, width: 3, height: max(0, bounds.height - 16))
+            : NSRect(x: 8, y: 0, width: max(0, bounds.width - 16), height: 2)
     }
 
     override var wantsUpdateLayer: Bool { true }
@@ -715,4 +819,93 @@ final class NewTabRowView: NSView {
 /// A view that only draws: clicks go to what is under it.
 private final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The header before a tab group's first tab: its title in its color, and in
+/// a column how many tabs it has. A click or right-click shows its menu.
+final class TabGroupHeaderView: NSView {
+    let group: TabGroup
+    var onMenu: (() -> NSMenu?)?
+    private let label = NSTextField(labelWithString: "")
+    private let countLabel = NSTextField(labelWithString: "")
+    private let plate = NSView()
+    private var isVertical = false
+
+    private static let font = NSFont.systemFont(ofSize: Theme.FontSize.caption, weight: .semibold)
+
+    /// A row's header is as wide as its title, within limits.
+    static func width(for group: TabGroup) -> CGFloat {
+        let text = (group.title as NSString).size(withAttributes: [.font: font]).width
+        return min(140, max(36, (text + 28).rounded(.up)))
+    }
+
+    override var isFlipped: Bool { true }
+
+    init(group: TabGroup) {
+        self.group = group
+        super.init(frame: .zero)
+        wantsLayer = true
+        plate.wantsLayer = true
+        plate.layer?.cornerRadius = Theme.Radius.row
+        plate.layer?.cornerCurve = .continuous
+        addSubview(plate)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        for field in [label, countLabel] {
+            field.font = Self.font
+            field.lineBreakMode = .byTruncatingTail
+            field.cell?.truncatesLastVisibleLine = true
+            addSubview(field)
+        }
+        countLabel.alignment = .right
+        countLabel.textColor = Theme.secondaryText
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(count: Int, vertical: Bool, compact: Bool) {
+        isVertical = vertical
+        label.stringValue = group.title
+        label.isHidden = vertical && compact
+        countLabel.stringValue = "\(count)"
+        countLabel.isHidden = !vertical || compact
+        let tabs = count == 1 ? "1 tab" : "\(count) tabs"
+        toolTip = "\(group.title) – \(tabs) an agent opened"
+        setAccessibilityLabel("\(group.title) tab group, \(tabs)")
+        needsDisplay = true
+        needsLayout = true
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    // Layer colors don't follow light/dark changes on their own.
+    override func updateLayer() {
+        label.textColor = group.nsColor
+        plate.layer?.backgroundColor = group.nsColor.withAlphaComponent(0.16).layerColor
+    }
+
+    override func layout() {
+        super.layout()
+        let height = label.intrinsicContentSize.height
+        // A tinted chip in the group's color with its title, and in a column
+        // the count at the end.
+        plate.frame = isVertical ? bounds.insetBy(dx: 0, dy: 2) : bounds.insetBy(dx: 0, dy: 7)
+        let y = (plate.frame.midY - height / 2).rounded()
+        label.frame = NSRect(x: 10, y: y, width: max(0, bounds.width - (isVertical ? 44 : 16)), height: height)
+        countLabel.frame = NSRect(x: bounds.width - 38, y: y, width: 28, height: height)
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let menu = onMenu?() else { return }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let menu = onMenu?() else { return false }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height), in: self)
+        return true
+    }
 }

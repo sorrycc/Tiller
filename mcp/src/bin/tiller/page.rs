@@ -188,10 +188,15 @@ pub fn run(cx: &Context) -> Result<(), Error> {
     if let Some(selector) = selector {
         call.insert("selector".into(), json!(selector));
     }
-    for (flag, key) in [("append", "append"), ("submit", "submit"), ("background", "background"), ("viewport", "viewport")] {
+    for (flag, key) in
+        [("append", "append"), ("submit", "submit"), ("background", "background"), ("viewport", "viewport"), ("select", "select")]
+    {
         if args.has(flag) {
             call.insert(key.into(), json!(true));
         }
+    }
+    if let Some(group) = args.value("group") {
+        call.insert("group".into(), json!(group));
     }
     if args.has("read") {
         call.insert("read".into(), json!(true));
@@ -343,7 +348,8 @@ pub fn tab_line(tab: &Value) -> String {
     } else {
         ""
     };
-    format!("{}  {title}  {url}{state}", tab["id"])
+    let group = tab["group"].as_str().map(|g| format!("  [{g}]")).unwrap_or_default();
+    format!("{}  {title}  {url}{state}{group}", tab["id"])
 }
 
 /// Title and URL, the text, then one line per element: `[3] button "Sign in"`.

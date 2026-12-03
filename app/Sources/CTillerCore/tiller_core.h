@@ -65,6 +65,10 @@ typedef struct TillerBrowserCallbacks {
     // The page's context menu asked to copy an image, given as PNG data.
     // May be NULL.
     void (*copy_image)(void *ctx, const uint8_t *png, size_t len);
+    // Whether a sized popup the page opens, such as a sign-in window, shows
+    // without taking the keyboard: the page is an agent's, out of sight.
+    // May be NULL.
+    bool (*popup_behind)(void *ctx);
 } TillerBrowserCallbacks;
 
 // Static version string. Do not free.

@@ -323,15 +323,17 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
     /// Opens `url` in a new tab at `index`, or at the end. A `restoring` tab
     /// shows its saved title and isn't saved to history again. A tab opened
     /// `lazily` loads when it is first selected, and the caller updates the
-    /// tab strip.
+    /// tab strip. A tab in a `group`, or a `restoring` one that was in one,
+    /// joins that group.
     @discardableResult
     private func openTab(
         url: String, select: Bool, at index: Int? = nil, restoring saved: SessionStore.SavedTab? = nil,
-        lazily: Bool = false, adopting: Bool = false
+        lazily: Bool = false, adopting: Bool = false, group: TabGroup? = nil
     ) -> Tab {
         closingAll = false
         let tab = Tab(profile: profile)
         tab.delegate = self
+        tab.group = group ?? saved.flatMap(restoredGroup)
         if let saved { tab.recordedVisit = (saved.url, saved.title) }
         let panelHadFocus = agentPanel.hasKeyboardFocus
         tabs.insert(tab, at: min(index ?? tabs.endIndex, tabs.endIndex))
@@ -531,7 +533,7 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
         failLoadWaits(for: tab)
         jevOverlay.tabClosed(tab.id)
         if !closingAll && !tab.isBlank {
-            profile.session.pushClosedTab(.init(url: tab.url, title: tab.title), at: index)
+            profile.session.pushClosedTab(saved(tab), at: index)
         }
         // A last tab closing on its own leaves the new tab page in its place.
         // It opens before the old view goes, so CEF never runs out of
@@ -574,7 +576,69 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
     private func saveSession() {
         guard !closingAll else { return }
         let selected = selectedTab.flatMap { selected in tabs.firstIndex { $0 === selected } } ?? 0
-        profile.session.setOpenTabs(tabs.map { .init(url: $0.url, title: $0.title) }, selected: selected)
+        profile.session.setOpenTabs(tabs.map(saved), selected: selected)
+    }
+
+    /// What the session keeps of a tab.
+    private func saved(_ tab: Tab) -> SessionStore.SavedTab {
+        .init(url: tab.url, title: tab.title, group: tab.group?.key, groupTitle: tab.group?.title, groupColor: tab.group?.color)
+    }
+
+    // MARK: Tab groups
+
+    /// The window's group with `key`, while it has a tab.
+    private func group(_ key: String) -> TabGroup? {
+        tabs.lazy.compactMap(\.group).first { $0.key == key }
+    }
+
+    /// The group a saved tab was in: the one open with its key, else the
+    /// same group again, as a tab reopened after its group's last one closed.
+    private func restoredGroup(_ saved: SessionStore.SavedTab) -> TabGroup? {
+        guard let key = saved.group else { return nil }
+        return group(key) ?? TabGroup(
+            key: key, title: saved.groupTitle ?? TabGroup.sharedTitle,
+            color: saved.groupColor ?? TabGroup.freeColor(used: tabs.compactMap(\.group?.color))
+        )
+    }
+
+    /// The group an agent's or the CLI's new tab joins, made if it's new.
+    private func groupForNewTab(label: String?, chat: String?) -> TabGroup {
+        let key = TabGroup.key(label: label, chat: chat)
+        let title = title(forGroup: key, label: label)
+        if let existing = group(key) {
+            existing.title = title
+            return existing
+        }
+        return TabGroup(key: key, title: title, color: TabGroup.freeColor(used: tabs.compactMap(\.group?.color)))
+    }
+
+    /// A label group shows its label, a chat's group the chat's title.
+    private func title(forGroup key: String, label: String?) -> String {
+        if let label = label?.trimmingCharacters(in: .whitespaces), !label.isEmpty { return label }
+        if key.hasPrefix("chat:"), let title = agentPanel.chatTitle(String(key.dropFirst(5))) { return title }
+        return group(key)?.title ?? (key.hasPrefix("chat:") ? "Chat" : TabGroup.sharedTitle)
+    }
+
+    /// A chat's title changes after its first turn; its group follows the
+    /// next time the chat acts on a tab.
+    private func refreshGroupTitle(chat: String) {
+        guard let group = group("chat:" + chat), let title = agentPanel.chatTitle(chat), title != group.title else { return }
+        group.title = title
+        tabStrip.update(tabs: tabs, selected: selectedTab)
+        saveSession()
+    }
+
+    /// Takes the tabs out of their group. They stay open where they are.
+    private func ungroup(_ group: TabGroup) {
+        for tab in tabs where tab.group === group { tab.group = nil }
+        tabStrip.update(tabs: tabs, selected: selectedTab)
+        saveSession()
+    }
+
+    private func removeFromGroup(_ tab: Tab) {
+        tab.group = nil
+        tabStrip.update(tabs: tabs, selected: selectedTab)
+        saveSession()
     }
 
     /// Saves the session as it stands and stops saving while every tab closes,
@@ -670,12 +734,29 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
         if tab === selectedTab { addressBar.setProgress(tab.progress, loading: tab.isLoading) }
     }
 
+    /// A link to a new tab, by target=_blank or a modifier. A page behind
+    /// the selected one, as an agent works in, opens it behind too, and a
+    /// grouped page's tab joins its group.
     func tab(_ tab: Tab, openInNewTab url: String, background: Bool) {
-        openTab(url: url, select: !background, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 })
+        let background = TabGroup.opensInBackground(requested: background, openerSelected: tab === selectedTab)
+        openTab(url: url, select: !background, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 }, group: tab.group)
     }
 
+    /// A script's `window.open` into a tab, which keeps `window.opener`. Placed
+    /// and grouped as a link's, while CEF creates its page, so no load
+    /// comes before it.
     func tab(_ tab: Tab, openPopup url: String, background: Bool) -> Tab? {
-        openTab(url: url, select: !background, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 }, adopting: true)
+        let background = TabGroup.opensInBackground(requested: background, openerSelected: tab === selectedTab)
+        return openTab(
+            url: url, select: !background, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 }, adopting: true, group: tab.group
+        )
+    }
+
+    /// Whether a sized popup, as a sign-in window, a page of `tab` opens
+    /// should show without the keyboard: the page is an agent's, behind
+    /// the selected one.
+    func tabKeepsPopupsBehind(_ tab: Tab) -> Bool {
+        tab.group != nil && tab !== selectedTab
     }
 
     func tab(_ tab: Tab, statusChanged text: String) {
@@ -1042,6 +1123,23 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
         }
         right.isEnabled = index < tabs.count - 1
         menu.addItem(right)
+        if let group = tab.group {
+            menu.addItem(.separator())
+            menu.addItem(MenuActionItem(title: "Remove from \(group.title)") { [weak self] in self?.removeFromGroup(tab) })
+        }
+        return menu
+    }
+
+    /// A click on a tab group's header.
+    func tabStrip(_ strip: TabStripView, menuFor group: TabGroup) -> NSMenu? {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let title = NSMenuItem(title: group.title, action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        menu.addItem(.separator())
+        menu.addItem(MenuActionItem(title: "Ungroup") { [weak self] in self?.ungroup(group) })
+        menu.addItem(MenuActionItem(title: "Close Group") { [weak self] in self?.closeTabs { $0.group === group } })
         return menu
     }
 
@@ -2009,7 +2107,9 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
 extension BrowserWindowController {
     /// Tab operations for tiller_mcp. Tab ids are CEF browser ids, the same ids
     /// the core's DevTools calls take. A missing `tab_id` means the selected tab.
-    func control(_ method: String, params: [String: Any]) throws -> Any {
+    /// `chat` is the panel chat a request comes from, whose tabs share a group.
+    func control(_ method: String, params: [String: Any], chat: String? = nil) throws -> Any {
+        if let chat, method.hasPrefix("tabs.") { refreshGroupTitle(chat: chat) }
         switch method {
         case "tabs.list":
             // Tabs that aren't loaded stay that way until a tool acts on them.
@@ -2029,8 +2129,12 @@ extension BrowserWindowController {
             reply["started"] = started
             return reply
         case "tabs.new":
+            // An agent's or the CLI's tab, in its task's group after the
+            // group's other tabs.
             let url = (params["url"] as? String).map { AddressInput.url(for: $0, settings: profile.settings) } ?? "about:blank"
-            return info(openTab(url: url, select: params["select"] as? Bool ?? true))
+            let group = groupForNewTab(label: params["group"] as? String, chat: chat)
+            let index = TabGroup.insertionIndex(in: tabs.map { $0.group?.key }, for: group.key)
+            return info(openTab(url: url, select: params["select"] as? Bool ?? false, at: index, group: group))
         case "tabs.select":
             let tab = try tab(for: params)
             if tab !== selectedTab {
@@ -2340,6 +2444,7 @@ extension BrowserWindowController {
             "loading": tab.isLoading,
             "loaded": tab.isStarted,
             "selected": tab === selectedTab,
+            "group": tab.group?.title ?? NSNull(),
         ]
     }
 

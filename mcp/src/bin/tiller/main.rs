@@ -24,7 +24,8 @@ commands, such as `tiller agent --help`.
 
 Pages and tabs:
   tabs [--all]              List open tabs. * marks the selected one
-  new [url]                 Open a URL or search in a new tab and wait for it to load
+  new [url]                 Open a URL or search in a new background tab, in a
+                            tab group, and wait for it to load
   select <tab>              Bring a tab to the front
   close [tab]               Close a tab; --others or --right closes those instead
   go <url>                  Load a URL or search and wait for it to load
@@ -71,7 +72,10 @@ Options:
   --profile <name>          Use this profile instead of the one used last; it
                             opens if it isn't open
   --tab <id>                Act on this tab instead of the selected one
-  --background              new, dup, reopen, source: leave the selected tab in front
+  --select                  new: bring the new tab to the front
+  --group <name>            new: the tab group to open it in (default:
+                            TILLER_GROUP, else the agent chat's, else Agent)
+  --background              dup, reopen, source: leave the selected tab in front
   --selector <css>          Target an element by CSS selector instead of a ref
   --append                  type: keep the field's current text
   --submit                  type: press Enter afterwards

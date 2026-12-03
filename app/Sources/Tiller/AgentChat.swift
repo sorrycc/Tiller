@@ -1229,7 +1229,7 @@ final class AgentChatView: NSView, NSTextViewDelegate {
     /// What a scheduled run tells the agent instead of the selected tab.
     private static func scheduledContext(_ name: String) -> String {
         "[Tiller: scheduled run of \"\(name)\", sent by Tiller on a timer rather than typed. "
-            + "No tab is yours: open the tabs you need with new_tab background.]"
+            + "No tab is yours: open the tabs you need with new_tab, which leaves the user's tab in front.]"
     }
 
     /// Sends the schedule's prompt in this new chat. `completion` gets how

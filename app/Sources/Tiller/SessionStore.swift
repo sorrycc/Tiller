@@ -8,6 +8,10 @@ final class SessionStore {
     struct SavedTab: Codable, Equatable {
         var url: String
         var title: String
+        /// The tab group's key, title and color, for a tab an agent opened.
+        var group: String?
+        var groupTitle: String?
+        var groupColor: Int?
 
         var isBlank: Bool { url.isEmpty || url == "about:blank" }
     }

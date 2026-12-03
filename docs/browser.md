@@ -13,7 +13,7 @@ How Tiller's browser features behave. Settings and storage are covered in [Setti
 | Cmd+Shift+] / Cmd+Shift+[, Cmd+Option+Right / Cmd+Option+Left, Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Cmd+1 to Cmd+8, Cmd+9 | That tab, last tab |
 | Middle click on a tab | Close it |
-| Right-click on a tab | New Tab, Reload, Duplicate Tab, Close Tab, Close Other Tabs and Close Tabs to the Right (Close Tabs Below in the sidebar) |
+| Right-click on a tab | New Tab, Reload, Duplicate Tab, Close Tab, Close Other Tabs and Close Tabs to the Right (Close Tabs Below in the sidebar), and Remove from Group for an agent's tab |
 | Drag a tab | Move it along the row or the sidebar |
 | Cmd+Shift+L | Move the tabs between the toolbar and the sidebar |
 
@@ -38,6 +38,14 @@ Settings > General > Inactive tabs turns this off, and Unload after sets the del
 The last 25 closed tabs are kept for Cmd+Shift+T, across restarts too. Tabs that close because the window closed or Tiller quit aren't among them, since they come back at launch. Clear History… forgets them.
 
 Both are stored in `session.json` in the [profile's folder](settings-and-data.md#data-folder), readable only by you.
+
+### Agent tab groups
+
+Tabs an agent opens with `new_tab`, or the command-line tool with `tiller new`, open behind the selected tab, so the page you're on, the window in front and the keyboard stay where they are. They go into a tab group: a panel chat's tabs share one, named after the chat, across its turns; `tiller new --group <name>` (or `TILLER_GROUP`) gives a task a group of its own; and other tabs go to the shared Agent group. A group's tabs sit together, after a header with its title in its color (with the count in the sidebar), and each carries a colored line, under it in the row and beside it in the sidebar. Click a tab to look at it as usual. Click the header for **Ungroup** and **Close Group**; right-click a tab for **Remove from Group**.
+
+A tab a grouped page opens, by a `target=_blank` link or `window.open`, joins its group, right after it. Tabs that pages out of sight open, as an agent's in the background do, stay behind the selected one, whether grouped or not; the page in front opens tabs as it asks. A sized popup, as a sign-in window, from an agent's tab out of sight shows in front without the keyboard: click it to use it.
+
+Groups belong to a profile's window. They are saved with the tabs, so they come back at the next launch and a chat keeps its group; a closed tab Cmd+Shift+T reopens goes back into its group. A group is gone once its last tab closes or leaves it.
 
 ### Opening links in new tabs
 

@@ -39,6 +39,7 @@ pub struct Callbacks {
     pub media_access_changed: Option<unsafe extern "C" fn(*mut c_void, bool, bool)>,
     pub external_url: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, bool) -> bool>,
     pub copy_image: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize)>,
+    pub popup_behind: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
 }
 
 /// A tab waiting for the browser CEF creates for a page's `window.open`.
@@ -151,6 +152,10 @@ thread_local! {
     /// The tab `popup_tab` made for a `window.open` that CEF is about to
     /// create, taken by `on_after_created`.
     static PENDING_POPUP: RefCell<Option<PendingPopup>> = const { RefCell::new(None) };
+    /// Tabs, by browser id, whose native popup on its way was created hidden,
+    /// to show once it exists without taking the keyboard: an agent's page
+    /// out of sight opened it.
+    static POPUPS_BEHIND: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
     /// Tabs Chromium opened in a Chrome window of its own, such as an
     /// extension's install page, until their address is known and they move
     /// to a Tiller tab (`move_stray`).
@@ -1489,9 +1494,18 @@ wrap_life_span_handler! {
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
             if target_disposition == WindowOpenDisposition::NEW_POPUP {
+                let opener_id = browser.as_deref().map(|b| b.identifier()).unwrap_or(0);
+                let behind = tab_callbacks_for(browser)
+                    .and_then(|cb| cb.popup_behind.map(|f| unsafe { f(cb.ctx) }))
+                    .unwrap_or(false);
                 if let Some(info) = window_info {
                     info.parent_view = std::ptr::null_mut();
                     info.runtime_style = RuntimeStyle::ALLOY;
+                    // Shown once created, in front but without the keyboard.
+                    if behind {
+                        info.hidden = 1;
+                        POPUPS_BEHIND.with_borrow_mut(|list| list.push(opener_id));
+                    }
                 }
                 // Let CEF create the popup, preserving opener and request context.
                 return 0;
@@ -1603,6 +1617,13 @@ wrap_life_span_handler! {
             }
             if browser.is_popup() != 0 {
                 let id = browser.identifier();
+                let behind = POPUPS_BEHIND.with_borrow_mut(|list| {
+                    list.iter().position(|&o| o == opener).map(|at| list.remove(at)).is_some()
+                });
+                if behind && let Some(host) = browser.host() {
+                    crate::app_mac::show_window_of_without_focus(host.window_handle());
+                    host.was_hidden(0);
+                }
                 POPUPS.with_borrow_mut(|map| map.insert(id, browser.clone()));
                 FIRST_LOADS.with_borrow_mut(|map| map.insert(id, FirstLoad::Popup { committed: false }));
                 if let Some(registration) = browser.host().and_then(|h| observe_devtools(id, &h)) {

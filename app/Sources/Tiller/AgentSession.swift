@@ -1169,8 +1169,9 @@ enum AgentEnvironment {
         and URL, which is usually the page the user means. Call read_page before clicking or \
         typing and use the refs it returns; pass read true to click, type or select to get the \
         page back with the action instead of calling read_page again. Every tool works in background tabs, so pass tab_id rather than \
-        selecting a tab, and open tabs of your own with new_tab background so the user's \
-        tab stays in front. Keep replies short.
+        selecting a tab. new_tab opens your tabs behind the user's, grouped under this chat in \
+        the tab strip, with the tabs their pages open; pass select only when the user wants to \
+        see one. Keep replies short.
 
         The user can call skills by starting a message with /name. When they ask you to create, \
         change or improve a skill, use list_skills and read_skill to see the existing ones and \

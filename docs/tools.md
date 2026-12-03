@@ -8,8 +8,8 @@ Tiller exposes one set of browser tools two ways: as an MCP server for agents an
 
 | Tool | What it does |
 |---|---|
-| `list_tabs` | Id, URL, title, loading state, whether the page is loaded, and selection of every tab |
-| `new_tab` | Opens a URL or search in a new tab and waits for it to load. `background` leaves the selected tab in front |
+| `list_tabs` | Id, URL, title, loading state, whether the page is loaded, selection and tab group of every tab |
+| `new_tab` | Opens a URL or search in a new tab behind the selected one, in the task's tab group, and waits for it to load. `select` brings it to the front, `group` names its group; `background: false` from older callers selects it too |
 | `select_tab` | Brings a tab to the front |
 | `close_tab` | Closes a tab (the page may still ask to confirm) |
 | `navigate` | Loads a URL or search and waits for the load |
@@ -33,7 +33,9 @@ Tiller exposes one set of browser tools two ways: as an MCP server for agents an
 | `delete_schedule` | Removes a scheduled prompt by `id` |
 | `run_schedule` | Runs a scheduled prompt now, without moving its next run |
 
-Tools act on the selected tab unless given `tab_id`, and work in background tabs without bringing them to the front, so agents can each work in a tab of their own while you use another. Only `select_tab` and `new_tab` without `background` change the selected tab.
+Tools act on the selected tab unless given `tab_id`, and work in background tabs without bringing them to the front, so agents can each work in a tab of their own while you use another. Only `select_tab` and `new_tab` with `select` change the selected tab.
+
+New tabs go into a [tab group](browser.md#agent-tab-groups): `group` names one; otherwise a panel chat's tabs share the chat's group, found by `TILLER_CHAT`, and the rest go to the shared Agent group. Tabs their pages open join them and stay behind the selected tab.
 
 The MCP server has only tools that read or drive pages, history search among them. Managing Tiller itself, its profiles, settings, extensions and the rest, is left to the [command-line tool](#command-line-tool).
 
@@ -94,9 +96,11 @@ Profile requests go to any open profile's control socket, which answers for Till
 ### Pages and tabs
 
 ```sh
-tiller tabs                        # * marks the selected tab
-tiller new example.com             # opens a tab and waits for the load
-tiller new --background example.com  # leaves the selected tab in front
+tiller tabs                        # * marks the selected tab, [name] an agent tab group
+tiller new example.com             # opens a tab behind the selected one, waits for the load
+tiller new --group docs a.com      # in the tab group "docs" (or set TILLER_GROUP)
+tiller new --select example.com    # brings the new tab to the front
+tiller read --tab 12               # any command works on a background tab by id
 tiller read                        # text, then [ref] lines for links, buttons and fields
 tiller click 3
 tiller type 5 "hello" --submit
@@ -122,7 +126,7 @@ tiller source                      # also devtools and print
 | Command | Tool or request |
 |---|---|
 | `tabs` | `list_tabs` |
-| `new [url] [--background]` | `new_tab` |
+| `new [url] [--select] [--group <name>]` | `new_tab` |
 | `select <tab>` | `select_tab` |
 | `close [tab] [--others \| --right]` | `close_tab`, or `tabs.close_others` and `tabs.close_right` |
 | `go <url>` | `navigate` |

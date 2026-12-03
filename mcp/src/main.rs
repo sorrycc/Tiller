@@ -15,7 +15,9 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const INSTRUCTIONS: &str = "Controls the Tiller web browser the user is looking at. \
 Call read_page to see a page's text and its numbered interactive elements, then pass \
 an element's ref to click, type or select. Pass read true to an action to get the page \
-back with it. Tools act on the selected tab unless given a tab_id.";
+back with it. Tools act on the selected tab unless given a tab_id. new_tab opens tabs \
+in the background, grouped with the other tabs of this task, so pass its tab_id to the \
+other tools.";
 
 /// Requests the client cancelled, by id, and whether it closed stdin.
 #[derive(Default)]
@@ -113,15 +115,17 @@ fn tools(jev: &str) -> Value {
     let mut tools = json!([
         {
             "name": "list_tabs",
-            "description": "Lists open tabs with their id, URL, title, loading state, whether the page is loaded and which one is selected. Tabs that aren't loaded (restored at launch or unloaded to save memory) load when a tool acts on them.",
+            "description": "Lists open tabs with their id, URL, title, loading state, whether the page is loaded, which one is selected and the tab group an agent's tab is in. Tabs that aren't loaded (restored at launch or unloaded to save memory) load when a tool acts on them.",
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
             "name": "new_tab",
-            "description": "Opens a new tab, selects it unless background is true, and waits for the page to load.",
+            "description": "Opens a new tab behind the user's, in this task's tab group, and waits for the page to load. Tabs its pages open join the group too. Work in it by tab_id.",
             "inputSchema": { "type": "object", "properties": {
                 "url": { "type": "string", "description": "URL or search text. Blank page if omitted." },
-                "background": { "type": "boolean", "description": "Leave the user's tab in front. Default false." },
+                "select": { "type": "boolean", "description": "Bring the tab to the front. Only when the user wants to see it. Default false." },
+                "group": { "type": "string", "description": "Tab group to put it in, by name, for a task of its own. Defaults to this chat's group." },
+                "background": { "type": "boolean", "description": "Kept for older callers: false selects the tab. Default true." },
             } },
         },
         {

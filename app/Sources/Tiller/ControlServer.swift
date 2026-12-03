@@ -87,7 +87,7 @@ final class ControlServer {
                         result = try ProfileControl.control(method, params: params, profile: profile)
                     } else {
                         guard let browser = profile.window else { throw ControlError("no browser window is open") }
-                        result = try browser.control(method, params: params)
+                        result = try browser.control(method, params: params, chat: chat)
                     }
                 }
             } catch let error as ControlError {

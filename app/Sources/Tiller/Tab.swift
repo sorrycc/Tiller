@@ -34,6 +34,9 @@ protocol TabDelegate: AnyObject {
     /// The page asked to open a link in another app, which waits in
     /// `appRequest` for the user. The tab's page stays where it was.
     func tab(_ tab: Tab, requestsApp request: AppRequest)
+    /// Whether a sized popup the page opens, such as a sign-in window,
+    /// shows without taking the keyboard.
+    func tabKeepsPopupsBehind(_ tab: Tab) -> Bool
 }
 
 extension TabDelegate {
@@ -47,6 +50,7 @@ extension TabDelegate {
     func tab(_ tab: Tab, requestsMedia request: MediaRequest) { tab.answerMediaRequest(request, allow: false) }
     func tabDroppedMediaRequests(_ tab: Tab) {}
     func tab(_ tab: Tab, requestsApp request: AppRequest) {}
+    func tabKeepsPopupsBehind(_ tab: Tab) -> Bool { false }
 }
 
 /// One CEF browser and the view that hosts it, in its profile's request
@@ -106,6 +110,9 @@ final class Tab {
     /// The page's latest request to open a link in another app, waiting for
     /// the user. A newer one replaces it, so a page can't pile them up.
     var appRequest: AppRequest?
+
+    /// The agent task the tab was opened for, if any.
+    var group: TabGroup?
 
     /// The URL and title last written to history, so each change is saved once.
     var recordedVisit: (url: String, title: String)?
@@ -301,6 +308,11 @@ final class Tab {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setData(data, forType: .png)
                 }
+            },
+            popup_behind: { ctx in
+                guard let ctx else { return false }
+                let tab = Tab.from(ctx)
+                return MainActor.assumeIsolated { tab.delegate?.tabKeepsPopupsBehind(tab) ?? false }
             }
         )
     }

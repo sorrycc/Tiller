@@ -490,6 +490,13 @@ final class AgentPanelView: NSView {
         (chats + scheduledChats).contains { $0.id == id && $0.isBusy }
     }
 
+    /// The chat's title, open or in history, for its tab group. Nil for a
+    /// chat that has none yet.
+    func chatTitle(_ id: String) -> String? {
+        let title = (chats + scheduledChats).first { $0.id == id }?.title ?? profile.agentHistory.conversation(id)?.title
+        return title == "New Chat" ? nil : title
+    }
+
     /// Sends a scheduled prompt in a new chat in the background, taking no
     /// tab. Once its turn ends the chat leaves, unless opened in a tab by
     /// then; it stays in history. `completion` gets the chat's id and how

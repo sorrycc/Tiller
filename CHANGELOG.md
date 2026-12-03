@@ -8,6 +8,16 @@ beta shows what `## Unreleased` holds at the time.
 ## Unreleased
 
 - Right-clicking an image now offers **Copy Image**, which puts the picture itself on the clipboard.
+- Tabs that agents and `tiller new` open now stay behind your tab, so your page and keyboard stay put.
+- `tiller new --select` and `new_tab` with `select` bring the new tab to the front when you want it.
+- Agent tabs sit in a group with a colored header, in the tab row and the sidebar alike.
+- A panel chat keeps its tabs in one group across turns; other agent tabs share the **Agent** group.
+- `tiller new --group <name>`, or `TILLER_GROUP`, opens tabs in a group of their own for one task.
+- Tabs an agent's page opens through a link or `window.open` join its group and stay in the background.
+- Click a group's header for **Ungroup** or **Close Group**; right-click a tab for **Remove from Group**.
+- `tiller tabs` shows each agent tab's group, and groups come back after a relaunch or Cmd+Shift+T.
+- A sign-in popup from an agent's background tab no longer takes the keyboard from the page you're on.
+- Opening a closed profile from `tiller` no longer brings Tiller or that profile's window to the front.
 
 ## 0.5.4
 
