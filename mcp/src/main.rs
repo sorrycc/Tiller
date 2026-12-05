@@ -15,9 +15,11 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const INSTRUCTIONS: &str = "Controls the Tiller web browser the user is looking at. \
 Call read_page to see a page's text and its numbered interactive elements, then pass \
 an element's ref to click, type or select. Pass read true to an action to get the page \
-back with it. Tools act on the selected tab unless given a tab_id. new_tab opens tabs \
-in the background, grouped with the other tabs of this task, so pass its tab_id to the \
-other tools.";
+back with it. Without a tab_id, read_page, find_text and screenshot read the user's selected tab, \
+and tools that change a page (navigate, click, type, select, eval_js and the like) are refused. new_tab opens \
+a tab behind the user's, grouped with the other tabs of this task: keep the id it returns \
+and pass it as tab_id to every later call. Tabs never come to the front; every tool works \
+in a tab behind the user's.";
 
 /// Requests the client cancelled, by id, and whether it closed stdin.
 #[derive(Default)]
@@ -98,7 +100,7 @@ fn main() -> io::Result<()> {
 /// The tools to offer. run_task only with Jev set up in Settings > Jev,
 /// and saying so when it can't type.
 fn tools(jev: &str) -> Value {
-    let tab_id = json!({ "type": "integer", "description": "Tab id from list_tabs. Defaults to the selected tab." });
+    let tab_id = json!({ "type": "integer", "description": "Tab id from new_tab or list_tabs. Reading tools default to the user's selected tab; tools that change a page need it." });
     let target = json!({
         "ref": { "type": "string", "description": "Element ref from the latest read_page." },
         "selector": { "type": "string", "description": "CSS selector, used when there is no ref." },
@@ -120,22 +122,15 @@ fn tools(jev: &str) -> Value {
         },
         {
             "name": "new_tab",
-            "description": "Opens a new tab behind the user's, in this task's tab group, and waits for the page to load. Tabs its pages open join the group too. Work in it by tab_id.",
+            "description": "Opens a new tab behind the user's, in this task's tab group, and waits for the page to load. Tabs its pages open join the group too. Returns the tab's id: pass it as tab_id to every later call.",
             "inputSchema": { "type": "object", "properties": {
                 "url": { "type": "string", "description": "URL or search text. Blank page if omitted." },
-                "select": { "type": "boolean", "description": "Bring the tab to the front. Only when the user wants to see it. Default false." },
                 "group": { "type": "string", "description": "Tab group to put it in, by name, for a task of its own. Defaults to this chat's group." },
-                "background": { "type": "boolean", "description": "Kept for older callers: false selects the tab. Default true." },
             } },
         },
         {
-            "name": "select_tab",
-            "description": "Brings a tab to the front.",
-            "inputSchema": { "type": "object", "properties": { "tab_id": tab_id }, "required": ["tab_id"] },
-        },
-        {
             "name": "close_tab",
-            "description": "Closes a tab. The page may still ask the user to confirm leaving.",
+            "description": "Closes a tab behind the user's, such as one new_tab opened. Not the selected tab, which the user closes. The page may still ask the user to confirm leaving.",
             "inputSchema": { "type": "object", "properties": { "tab_id": tab_id }, "required": ["tab_id"] },
         },
         {
@@ -332,6 +327,23 @@ fn content(output: Output) -> Value {
                 other => serde_json::to_string(&other).unwrap_or_default(),
             };
             json!([{ "type": "text", "text": text }])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_tool_brings_a_tab_to_the_front() {
+        for jev in ["ready", "click_only", "off"] {
+            let tools = tools(jev);
+            let list = tools.as_array().unwrap();
+            assert!(list.iter().all(|t| t["name"] != "select_tab"), "{jev}");
+            let new_tab = list.iter().find(|t| t["name"] == "new_tab").unwrap();
+            let properties = new_tab["inputSchema"]["properties"].as_object().unwrap();
+            assert!(!properties.contains_key("select") && !properties.contains_key("background"), "{jev}");
         }
     }
 }

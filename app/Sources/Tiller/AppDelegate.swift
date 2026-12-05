@@ -24,6 +24,13 @@ enum Launch {
         return Profiles.lastUsed.id
     }
 
+    /// `-background YES`, as the `tiller` command starts Tiller with: the
+    /// profiles open out of sight, behind the other apps' windows, and the
+    /// app and the keyboard stay where they are.
+    nonisolated static var background: Bool {
+        UserDefaults.standard.bool(forKey: "background")
+    }
+
     /// `-url`, then `-openURLs`, one per line, which carries links a launch
     /// passed on.
     nonisolated static var urls: [String] {
@@ -187,7 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // else the one used last.
         let front = urls.isEmpty && profiles.contains(Profiles.lastUsed.id) ? Profiles.lastUsed.id : linkProfile
         for id in profiles {
-            ProfileContext.open(id, urls: id == linkProfile ? urls : [], reveal: id == front || profiles.count == 1)
+            let reveal = !Launch.background && (id == front || profiles.count == 1)
+            ProfileContext.open(id, urls: id == linkProfile ? urls : [], reveal: reveal)
         }
         DownloadStore.shared.start()
         Updater.shared.start()

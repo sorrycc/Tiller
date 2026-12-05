@@ -22,12 +22,18 @@ Controls the running Tiller browser. Starts Tiller, or opens the profile,
 when it isn't running or open. Run `tiller <area> --help` for an area's
 commands, such as `tiller agent --help`.
 
+Tiller never brings a tab to the front: only you do. read, find and screenshot
+act on the tab in front unless given --tab; commands that change a page, such
+as go, click, type and eval, need --tab outside the agent panel. `new` prints
+its tab's id first; pass it to every later command, in every shell, as
+`tiller --tab 132 read`.
+
 Pages and tabs:
   tabs [--all]              List open tabs. * marks the selected one
-  new [url]                 Open a URL or search in a new background tab, in a
+  new [url]                 Open a URL or search in a new tab behind yours, in a
                             tab group, and wait for it to load
-  select <tab>              Bring a tab to the front
-  close [tab]               Close a tab; --others or --right closes those instead
+  close [tab]               Close a tab behind the one in front; --others or
+                            --right closes those instead
   go <url>                  Load a URL or search and wait for it to load
   back, forward             Go back or forward in the tab's history
   reload, stop              Reload the page, or stop loading it
@@ -41,19 +47,18 @@ Pages and tabs:
   pdf                       Save the page as a PDF
   eval <expression>         Run JavaScript in the page and print the value
   zoom [in|out|reset]       Zoom the page, or print its zoom
-  dup [tab]                 Duplicate a tab
+  dup [tab]                 Duplicate a tab, behind yours
   move <tab> <place>        Move a tab to a place in the tab row, from 1
   closed                    List recently closed tabs
-  reopen                    Reopen the last closed tab
-  source, devtools, print   View the page's source, open Developer Tools, print
+  reopen                    Reopen the last closed tab, behind yours
+  source                    View the page's source in a new tab, behind yours
 
 Tiller:
   status                    Version, profiles and app-wide state
-  profile ...               List, open, show, create, rename, color, label,
-                            move, close and delete profiles
+  profile ...               List, open (out of sight), create, rename, color,
+                            label, move, close and delete profiles
   profile-tabs [on|off]     Every open profile in one window, with a rail
-  show [what]               Bring the window forward, or show the agent panel,
-                            downloads, find bar, full screen or a Settings pane
+  show agent                Show or hide the agent panel
   history ...               Search, list, remove and clear history
   downloads ...             List, cancel, open, reveal and clear downloads
   agent ...                 Send a message to an agent, list and read chats
@@ -71,11 +76,10 @@ Tiller:
 Options:
   --profile <name>          Use this profile instead of the one used last; it
                             opens if it isn't open
-  --tab <id>                Act on this tab instead of the selected one
-  --select                  new: bring the new tab to the front
+  --tab <id>                Act on this tab, behind yours, instead of the one in
+                            front
   --group <name>            new: the tab group to open it in (default:
                             TILLER_GROUP, else the agent chat's, else Agent)
-  --background              dup, reopen, source: leave the selected tab in front
   --selector <css>          Target an element by CSS selector instead of a ref
   --append                  type: keep the field's current text
   --submit                  type: press Enter afterwards

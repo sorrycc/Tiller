@@ -141,6 +141,20 @@ final class ProfileContext {
         NotificationCenter.default.post(name: .profilesDidChange, object: nil)
     }
 
+    /// Opens the profile for a request on the control socket, which never
+    /// changes the tab or profile in front or brings a window forward: an
+    /// open profile gets `urls` behind its selected tab, and one that isn't
+    /// open opens out of sight with them.
+    static func openOutOfSight(_ id: String, urls: [String]) {
+        if let open = opened(id) {
+            // Still opening: they come with its window, which stays as it was asked to.
+            guard let window = open.window else { return open.pendingURLs += urls }
+            urls.forEach { window.openInNewTab($0, background: true) }
+        } else {
+            open(id, urls: urls, reveal: false)
+        }
+    }
+
     /// The profile's Chromium request context. Browsers can only be created
     /// in it once Chromium says it is ready, which then opens the window.
     private func createContext() {
@@ -165,12 +179,15 @@ final class ProfileContext {
         var urls = pendingURLs
         pendingURLs = []
         if urls.isEmpty && restored.isEmpty { urls = [settings.homepageURL] }
+        // Out of sight, the restored tab stays selected and links go behind
+        // it, as they would in an open profile.
+        let opening = reveal || restored.isEmpty ? urls.first : nil
         let host = BrowserWindowHost.forOpening(self)
         let controller = BrowserWindowController(
             profile: self, host: host, show: reveal, restoring: restored, selected: session.selectedIndex,
-            opening: urls.first
+            opening: opening
         )
-        for url in urls.dropFirst() { controller.openInNewTab(url) }
+        for url in opening == nil ? urls : Array(urls.dropFirst()) { controller.openInNewTab(url, background: !reveal) }
         controller.onClose = { [weak self] in self?.close() }
         window = controller
         controller.showProfile(name: Profiles.all.count > 1 ? name : nil)

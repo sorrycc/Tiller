@@ -335,7 +335,9 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
         tab.delegate = self
         tab.group = group ?? saved.flatMap(restoredGroup)
         if let saved { tab.recordedVisit = (saved.url, saved.title) }
-        let panelHadFocus = agentPanel.hasKeyboardFocus
+        // Creating the tab's page takes the window's keyboard; a tab opened
+        // behind gives it back to whatever had it, the page or the panel.
+        let responder = window?.firstResponder
         tabs.insert(tab, at: min(index ?? tabs.endIndex, tabs.endIndex))
 
         host?.window?.layoutIfNeeded()
@@ -356,8 +358,7 @@ final class BrowserWindowController: NSResponder, NSToolbarDelegate,
             tabStrip.update(tabs: tabs, selected: selectedTab)
             saveSession()
         }
-        // An agent opening a tab shouldn't take the keyboard from its panel.
-        if panelHadFocus { window?.makeFirstResponder(agentPanel.input) }
+        if !select, let responder, window?.firstResponder !== responder { window?.makeFirstResponder(responder) }
         return tab
     }
 
@@ -2132,17 +2133,13 @@ extension BrowserWindowController {
             // An agent's or the CLI's tab, in its task's group after the
             // group's other tabs.
             let url = (params["url"] as? String).map { AddressInput.url(for: $0, settings: profile.settings) } ?? "about:blank"
+            // Always behind the selected one: `select`, which older callers
+            // pass, is ignored.
             let group = groupForNewTab(label: params["group"] as? String, chat: chat)
             let index = TabGroup.insertionIndex(in: tabs.map { $0.group?.key }, for: group.key)
-            return info(openTab(url: url, select: params["select"] as? Bool ?? false, at: index, group: group))
+            return info(openTab(url: url, select: false, at: index, group: group))
         case "tabs.select":
-            let tab = try tab(for: params)
-            if tab !== selectedTab {
-                let panelHadFocus = agentPanel.hasKeyboardFocus
-                select(tab)
-                if panelHadFocus { window?.makeFirstResponder(agentPanel.input) }
-            }
-            return info(tab)
+            throw ControlError(Self.noSelecting)
         case "tabs.wake":
             // Before a click, type or screenshot. `woke` says the page was hidden
             // until now, so it may need a moment to draw.
@@ -2176,6 +2173,7 @@ extension BrowserWindowController {
             }
         case "tabs.close":
             let tab = try tab(for: params)
+            try keepSelection(closing: [tab])
             requestClose(tab)
             return ["closing": tab.id]
         case "tabs.back", "tabs.forward":
@@ -2197,7 +2195,7 @@ extension BrowserWindowController {
         case "tabs.duplicate":
             let tab = try tab(for: params)
             guard !tab.isBlank else { throw ControlError("a blank tab has nothing to duplicate") }
-            let copy = openTab(url: tab.url, select: params["select"] as? Bool ?? true, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 })
+            let copy = openTab(url: tab.url, select: false, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 })
             return info(copy)
         case "tabs.move":
             let tab = try tab(for: params)
@@ -2211,6 +2209,7 @@ extension BrowserWindowController {
             guard let index = tabs.firstIndex(where: { $0 === tab }) else { throw ControlError("the tab closed") }
             let closing = method == "tabs.close_others"
                 ? tabs.filter { $0 !== tab } : Array(tabs[(index + 1)...])
+            try keepSelection(closing: closing)
             closingAll = false
             closing.forEach { $0.close() }
             return ["closing": closing.map(\.id)]
@@ -2218,7 +2217,7 @@ extension BrowserWindowController {
             return ["tabs": profile.session.recentlyClosed.map { ["url": $0.url, "title": $0.title] }]
         case "tabs.reopen":
             guard let closed = profile.session.popClosedTab() else { throw ControlError("no closed tab to reopen") }
-            let tab = openTab(url: closed.tab.url, select: params["select"] as? Bool ?? true, at: closed.index, restoring: closed.tab)
+            let tab = openTab(url: closed.tab.url, select: false, at: closed.index, restoring: closed.tab)
             return info(tab)
         case "tabs.zoom":
             let tab = try tab(for: params)
@@ -2239,21 +2238,20 @@ extension BrowserWindowController {
         case "tabs.source":
             let tab = try tab(for: params)
             guard !tab.isBlank else { throw ControlError("a blank tab has no source") }
-            let source = openTab(url: "view-source:" + tab.url, select: params["select"] as? Bool ?? true,
-                                 at: tabs.firstIndex { $0 === tab }.map { $0 + 1 })
+            let source = openTab(url: "view-source:" + tab.url, select: false, at: tabs.firstIndex { $0 === tab }.map { $0 + 1 })
             return info(source)
         case "tabs.devtools":
-            let tab = try tab(for: params)
-            start(tab)
-            tab.showDevTools()
-            return info(tab)
+            // Its window would take the keyboard from whatever the user is in.
+            throw ControlError("""
+                Developer Tools opens a window that takes the keyboard, so only the user opens it (View > Developer Tools). \
+                To look into a page, run `tiller --tab <id> eval <expression>` instead.
+                """)
         case "tabs.print":
-            let tab = try tab(for: params)
-            guard tab.isStarted else { throw ControlError("the tab isn't loaded") }
-            if tab !== selectedTab { select(tab) }
-            profile.show()
-            tab.print()
-            return info(tab)
+            // The print dialog needs the tab in front and takes the keyboard.
+            throw ControlError("""
+                Printing shows a dialog in front of the tab, so only the user starts it (File > Print…). \
+                To save a page, run `tiller --tab <id> pdf`, which works in the background.
+                """)
         case "tabs.fill_password":
             let tab = try tab(for: params)
             var logins = savedLogins(for: tab)
@@ -2267,11 +2265,26 @@ extension BrowserWindowController {
             }
             fill(logins[0], in: tab)
             return ["filling": logins[0].username, "site": logins[0].origin]
+        // Bringing the window forward, its find bar, downloads list or full
+        // screen would show this profile and take the keyboard, so only the
+        // user does them; each points to what works behind instead.
         case "window.show":
-            if let tab = try? tab(for: params), params["tab_id"] != nil, tab !== selectedTab { select(tab) }
-            profile.show()
-            return ["shown": profile.id]
+            throw ControlError(AppControl.noRevealing)
+        case "window.downloads":
+            throw ControlError("the downloads list shows in the window, which only the user brings forward. `tiller downloads` lists them here.")
+        case "window.find":
+            throw ControlError("the find bar takes the keyboard in the tab in front. `tiller --tab <id> find <text>` counts matches in any tab, behind.")
+        case "window.fullscreen":
+            throw ControlError("full screen brings the window forward, so only the user enters it (View > Enter Full Screen).")
         case "window.agent":
+            // The panel slides in or out, and the keyboard stays where it was,
+            // unless that was in the panel as it goes. A field being edited
+            // is held by its field editor, so the field itself gets it back.
+            let before = window?.firstResponder
+            var responder = before
+            if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
+                responder = field
+            }
             let show = params["show"] as? Bool ?? !agentPanelShown
             if show != agentPanelShown { toggleAgentPanel(nil) }
             if show, let chat = params["chat"] as? String, !chat.isEmpty {
@@ -2280,28 +2293,15 @@ extension BrowserWindowController {
                 }
                 agentPanel.open(chat)
             }
+            let wasInPanel = (responder as? NSView)?.isDescendant(of: agentPanel) == true
+            if let responder, agentPanelShown || !wasInPanel, window?.firstResponder !== before {
+                window?.makeFirstResponder(responder)
+            }
             return ["agent_panel": agentPanelShown]
-        case "window.downloads":
-            profile.show()
-            showDownloads(nil)
-            return ["shown": true]
-        case "window.find":
-            let tab = try tab(for: params)
-            if tab !== selectedTab { select(tab) }
-            profile.show()
-            showFindBar(nil)
-            let text = params["text"] as? String ?? ""
-            findBar.field.stringValue = text
-            find(text)
-            return info(tab)
-        case "window.fullscreen":
-            profile.show()
-            window?.toggleFullScreen(nil)
-            return ["shown": true]
         case "window.settings":
-            profile.show()
-            (NSApp.delegate as? AppDelegate)?.showSettings(pane: params["pane"] as? String ?? "General", profile: profile)
-            return ["shown": true]
+            // Showing Settings shows a hidden Tiller's windows with it, tabs
+            // and all, so only the user opens it.
+            throw ControlError("Settings opens on screen, so only the user opens it (Tiller > Settings…). `tiller settings` reads and changes settings here.")
         case _ where method.hasPrefix("agent."):
             return try agentControl(method, params: params)
         #if DEBUG
@@ -2434,6 +2434,24 @@ extension BrowserWindowController {
         guard let tab = tabs.first(where: { $0.id == id }) else { throw ControlError("no tab with id \(id)") }
         tab.lastActive = Date()
         return tab
+    }
+
+    /// Why a request can't bring a tab to the front: only the user changes
+    /// which tab is in front, so tools and the CLI work in tabs where they are.
+    static let noSelecting = """
+        Tiller doesn't bring tabs to the front for tools or the tiller command: only the user does. \
+        Every page action works in a tab behind the user's. Keep the id `tiller new` or new_tab returned \
+        and pass it each time, as `tiller --tab <id> read`, or as tab_id to the tools.
+        """
+
+    /// Fails when closing `closing` would close the tab in front, which would
+    /// bring another to the front in its place. Nothing closes then.
+    private func keepSelection(closing: [Tab]) throws {
+        guard let selectedTab, closing.contains(where: { $0 === selectedTab }) else { return }
+        throw ControlError("""
+            tab \(selectedTab.id) is the one in front, and closing it would bring another tab to the front, so nothing was closed. \
+            Close only tabs behind it, by id; the user closes the one in front.
+            """)
     }
 
     private func info(_ tab: Tab) -> [String: Any] {
@@ -2601,6 +2619,28 @@ extension BrowserWindowController {
             memoryPressureChanged(critical: true)
         case "focusPage":
             selectedTab?.focus()
+        case "clickTab":
+            // A click on a tab in the tab row, by its id.
+            guard let tab = tabs.first(where: { String($0.id) == text }) else { throw ControlError("no tab with id \(text)") }
+            tabStrip(tabStrip, select: tab)
+        case "menu":
+            // A menu item's action, as its key sends it, leaving the app and
+            // window as they are, unlike `action`.
+            guard NSApp.sendAction(Selector(text), to: self, from: nil) else { throw ControlError("nothing took \(text)") }
+        case "firstResponder":
+            // Where the window's keyboard is, whether or not the window is key.
+            let responder = window?.firstResponder
+            let inPanel = (responder as? NSView)?.isDescendant(of: agentPanel) == true
+            let inPage = selectedTab.map { (responder as? NSView)?.isDescendant(of: $0.hostView) == true } ?? false
+            var reply: [String: Any] = [
+                "responder": responder.map { String(describing: type(of: $0)) } ?? "none", "in_panel": inPanel, "in_page": inPage,
+            ]
+            // A field being edited: the field its field editor works for.
+            if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate {
+                reply["editing"] = String(describing: type(of: field))
+                reply["in_address_bar"] = (field as? NSView)?.isDescendant(of: addressBar) == true
+            }
+            return reply
         case "status":
             statusBubble.show(text)
         case "action":

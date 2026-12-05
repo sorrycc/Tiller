@@ -126,14 +126,17 @@ final class ControlServer {
     }
 
     /// Opens the profile `profile` names by id or name, or the one used
-    /// last, with `urls` in new tabs.
+    /// last, with `urls` in new tabs, out of sight (see `openOutOfSight`).
+    /// `show`, which older launches pass, is ignored: a second launch of
+    /// Tiller brings the app forward itself, and Launch Services hands links
+    /// to the running app without this request.
     private static func openProfile(_ params: [String: Any]) throws -> Any {
         var id = Profiles.lastUsed.id
         if let wanted = params["profile"] as? String {
             guard let profile = Profiles.find(wanted) else { throw ControlError("no profile named \(wanted)") }
             id = profile.id
         }
-        ProfileContext.open(id, urls: params["urls"] as? [String] ?? [])
+        ProfileContext.openOutOfSight(id, urls: params["urls"] as? [String] ?? [])
         return ["profile": id]
     }
 

@@ -85,10 +85,11 @@ enum IncomingLinks {
 /// line-based JSON that tiller_mcp speaks.
 enum ControlClient {
     /// Asks the Tiller listening on `path` to open profile `profile`, or the
-    /// one used last when nil, with `urls` in new tabs. False when the socket
-    /// can't be reached or the request fails.
-    nonisolated static func open(profile: String?, urls: [String], socket path: String) -> Bool {
-        var params: [String: Any] = ["urls": urls]
+    /// one used last when nil, with `urls` in new tabs; without `show`, out
+    /// of sight with the tabs behind. False when the socket can't be reached
+    /// or the request fails.
+    nonisolated static func open(profile: String?, urls: [String], show: Bool = true, socket path: String) -> Bool {
+        var params: [String: Any] = ["urls": urls, "show": show]
         if let profile { params["profile"] = profile }
         let request: [String: Any] = ["id": 1, "method": "app.open", "params": params]
         guard let line = try? JSONSerialization.data(withJSONObject: request),

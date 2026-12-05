@@ -4,16 +4,16 @@
 use crate::args::{Error, failed, usage};
 use crate::{Context, fields, help, no_command, on_off, plain, request, request_and_wait};
 use serde_json::{Value, json};
-use tiller_mcp::browser::{Browser, ProfileList};
+use tiller_mcp::browser::{Browser, NO_REVEALING, ProfileList};
 
 const PROFILE_USAGE: &str = "\
 Usage: tiller profile <command>
 
   list                      Every profile: * marks the one used last, and open
                             ones show their tab count (also `tiller profiles`)
-  open <name>               Open a profile, or bring its window forward
-  show <name>               The same
-  new <name> [--no-open]    Create a profile and open it
+  open <name>               Open a profile out of sight, leaving the profile, tab
+                            and app in front as they are
+  new <name> [--no-open]    Create a profile and open it out of sight
   rename <name> <new name>  Rename a profile
   color <name> <color>      red, orange, yellow, green, teal, blue, purple, pink,
                             or auto for one from its place among the profiles
@@ -23,7 +23,8 @@ Usage: tiller profile <command>
   close <name>              Close a profile's window and tabs
   delete <name>             Move a closed profile's folders to the Trash
 
-Names are profile names, in any case, or ids.
+Names are profile names, in any case, or ids. Only you bring a profile forward:
+click its square on the rail, or choose it in the Profiles menu.
 ";
 
 pub fn run(cx: &Context) -> Result<(), Error> {
@@ -35,7 +36,8 @@ pub fn run(cx: &Context) -> Result<(), Error> {
         return list(cx);
     }
     let (method, params) = match words {
-        [open, name] if open == "open" || open == "show" => {
+        [show, _] if show == "show" => return Err(usage(format!("`profile show` is gone. {NO_REVEALING}"))),
+        [open, name] if open == "open" => {
             // Opening one starts Tiller with it when Tiller isn't running.
             if let Some(list) = ProfileList::read().map_err(failed)?
                 && !list.profiles().iter().any(|p| list.is_open(p["id"].as_str().unwrap_or_default()))
@@ -43,11 +45,11 @@ pub fn run(cx: &Context) -> Result<(), Error> {
                 let profile = list.resolve(Some(name)).map_err(failed)?;
                 let mut browser = Browser::for_user(Some(profile));
                 browser.ensure_open().map_err(failed)?;
-                let value = request(&mut browser, "app.profile.show", json!({ "profile": name }))?;
+                let value = request(&mut browser, "app.profile.open", json!({ "profile": name }))?;
                 cx.emit(&value, print_profile);
                 return Ok(());
             }
-            ("app.profile.show", json!({ "profile": name }))
+            ("app.profile.open", json!({ "profile": name }))
         }
         [new, name] if new == "new" => ("app.profile.new", json!({ "name": name, "open": !cx.args.has("no-open") })),
         [rename, name, new] if rename == "rename" => ("app.profile.rename", json!({ "profile": name, "name": new })),
@@ -163,22 +165,33 @@ pub fn status(cx: &Context) -> Result<(), Error> {
 const SHOW_USAGE: &str = "\
 Usage: tiller show [what]
 
-  (nothing)                 Bring the profile's window forward, with --tab's tab
-  agent [--chat <id>]       Show the agent panel, with that chat; --hide hides it
-  downloads                 Show the downloads list
-  find <text>               Show the find bar searching for the text
-  fullscreen                Enter or leave full screen
-  settings [pane]           Open Settings, on a pane such as Agent or Profiles
+  agent [--chat <id>]       Show the agent panel, with that chat, leaving the
+                            keyboard where it is; --hide hides it
+
+Bringing the window forward, its find bar, downloads list, full screen or
+Settings is yours alone. Instead: `tiller downloads` lists downloads,
+`tiller --tab <id> find <text>` searches a tab behind yours, and
+`tiller settings` reads and changes settings.
 ";
 
 pub fn show(cx: &Context) -> Result<(), Error> {
     if cx.wants_help() {
         return help(SHOW_USAGE);
     }
-    let tab = cx.args.number::<i64>("tab")?;
     let words = cx.words();
+    // What would bring the window forward is refused here, before Tiller
+    // starts, as the app refuses it from older callers.
     let (method, params) = match words {
-        [] => ("window.show", json!({ "tab_id": tab })),
+        [] => return Err(usage(format!("`show` is gone. {NO_REVEALING}"))),
+        [what] if what == "downloads" => {
+            return Err(usage("`show downloads` is gone: the list shows in the window. `tiller downloads` lists them here."));
+        }
+        [what] if what == "fullscreen" => {
+            return Err(usage("`show fullscreen` is gone: only you take the window to full screen (View > Enter Full Screen)."));
+        }
+        [what, ..] if what == "find" => {
+            return Err(usage("`show find` is gone: the find bar takes the keyboard. `tiller --tab <id> find <text>` searches any tab, behind yours."));
+        }
         [what] if what == "agent" => {
             let mut params = json!({ "show": !cx.args.has("hide") });
             if let Some(chat) = cx.args.value("chat") {
@@ -186,11 +199,9 @@ pub fn show(cx: &Context) -> Result<(), Error> {
             }
             ("window.agent", params)
         }
-        [what] if what == "downloads" => ("window.downloads", json!({})),
-        [what] if what == "fullscreen" => ("window.fullscreen", json!({})),
-        [what, rest @ ..] if what == "find" && !rest.is_empty() => ("window.find", json!({ "tab_id": tab, "text": rest.join(" ") })),
-        [what] if what == "settings" => ("window.settings", json!({})),
-        [what, pane] if what == "settings" => ("window.settings", json!({ "pane": pane })),
+        [what, ..] if what == "settings" => {
+            return Err(usage("`show settings` is gone: Settings opens on screen, so only you open it (Tiller > Settings…). `tiller settings` reads and changes settings here."));
+        }
         _ => return Err(no_command("show")),
     };
     let mut browser = cx.browser()?;

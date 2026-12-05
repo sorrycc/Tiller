@@ -81,14 +81,31 @@ impl Browser {
 
     pub fn call_tool(&mut self, name: &str, args: &Value) -> Result<Output, String> {
         let tab = args["tab_id"].as_i64();
+        if tab.is_none() && changes_page(name, args) && !in_chat() {
+            // The command the person typed, for the tiller CLI.
+            let what = match name {
+                "navigate" if self.user => "go",
+                "go_back" if self.user => "back",
+                "go_forward" if self.user => "forward",
+                "eval_js" if self.user => "eval",
+                "select" if self.user => "choose",
+                "run_task" if self.user => "run",
+                _ => name,
+            };
+            return Err(self.needs_tab(what));
+        }
         match name {
             "list_tabs" => json_out(self.request("tabs.list", json!({}))?),
             "new_tab" => {
                 let info = self.request("tabs.new", new_tab_params(args))?;
                 let id = info["id"].as_i64().ok_or("the app did not return a tab id")?;
-                json_out(self.wait_for_load(id)?)
+                let mut info = self.wait_for_load(id)?;
+                if asks_for_front(args) {
+                    info["note"] = json!(format!("the tab opened behind the user's: tabs never come to the front. Pass tab_id {id} to the other tools."));
+                }
+                json_out(info)
             }
-            "select_tab" => json_out(self.request("tabs.select", json!({ "tab_id": tab.ok_or("tab_id is required")? }))?),
+            "select_tab" => Err(NO_SELECTING.into()),
             "go_back" | "go_forward" => {
                 let id = self.resolve(tab)?;
                 let method = if name == "go_back" { "tabs.back" } else { "tabs.forward" };
@@ -256,6 +273,29 @@ impl Browser {
             }
             _ => Err(format!("unknown tool: {name}")),
         }
+    }
+
+    /// Why `what`, which changes a page, needs its tab named: without one it
+    /// would act on the user's tab in front. Names the grouped tabs behind
+    /// it, the ones tools opened, when the app can list them.
+    pub fn needs_tab(&mut self, what: &str) -> String {
+        let mut message = format!(
+            "{what} changes a page, so it needs its tab: pass --tab <id> to tiller, or tab_id to the tools. \
+Without one it would act on the user's tab in front, so nothing was done."
+        );
+        let ids: Vec<String> = self
+            .request("tabs.list", json!({}))
+            .ok()
+            .and_then(|list| list["tabs"].as_array().cloned())
+            .into_iter()
+            .flatten()
+            .filter(|tab| tab["selected"] != true && tab["group"].is_string())
+            .filter_map(|tab| Some(format!("{} [{}]", tab["id"].as_i64()?, tab["group"].as_str()?)))
+            .collect();
+        if !ids.is_empty() {
+            message.push_str(&format!(" Tabs tools opened: {}.", ids.join(", ")));
+        }
+        message
     }
 
     /// The given tab, or the selected one, loaded. A tab that wasn't loaded,
@@ -642,7 +682,8 @@ fn wait_until(mut done: impl FnMut() -> Result<bool, String>) -> Result<(), Stri
     Ok(())
 }
 
-/// Starts Tiller, with the profile `id` if given, in the background. The
+/// Starts Tiller, with the profile `id` if given, in the background: its
+/// window opens behind the other apps' and Tiller doesn't come forward. The
 /// app is the one this tool ships in, else whichever Tiller macOS finds.
 fn launch(id: Option<&str>) -> Result<(), String> {
     let app = std::env::current_exe()
@@ -658,8 +699,9 @@ fn launch(id: Option<&str>) -> Result<(), String> {
         Some(app) => open.arg(app),
         None => open.args(["-a", "Tiller"]),
     };
+    open.args(["--args", "-background", "YES"]);
     if let Some(id) = id {
-        open.args(["--args", "-profile", id]);
+        open.args(["-profile", id]);
     }
     let status = open.status().map_err(|e| format!("couldn't start Tiller: {e}"))?;
     if !status.success() {
@@ -668,18 +710,51 @@ fn launch(id: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// What `tabs.new` gets for a new_tab call. A new tab opens behind the
-/// selected one unless `select` is true; `background: false`, from before
-/// that was the default, still selects it. `group` names the tab group it
-/// joins, else TILLER_GROUP does; without either the app picks the chat's
-/// group, or the shared one.
+/// What a tool or command that would bring a tab to the front says instead.
+pub const NO_SELECTING: &str = "Tiller doesn't bring tabs to the front for tools or the tiller command: only the user does. \
+Every page action works in a tab behind the user's. Keep the id `tiller new` or new_tab returned and pass it each time, \
+as `tiller --tab <id> read`, or as tab_id to the tools.";
+
+/// What a command that would bring a profile, its window or its tabs forward
+/// says instead, as the app's `AppControl.noRevealing` does.
+pub const NO_REVEALING: &str = "Tiller doesn't bring a profile, its window or its tabs to the front for the tiller command: \
+only the user does, by clicking its square on the rail, choosing it in the Profiles menu or clicking Tiller in the Dock. \
+Its tabs work behind: `tiller --profile <name> --tab <id> read`.";
+
+/// What `tabs.new` gets for a new_tab call. The tab opens behind the
+/// selected one whatever the call says: `select: true` and `background:
+/// false`, which older callers pass, are ignored, and `select: false` tells
+/// an older Tiller the same. `group` names the tab group it joins, else
+/// TILLER_GROUP does; without either the app picks the chat's group, or the
+/// shared one.
 pub fn new_tab_params(args: &Value) -> Value {
     new_tab_params_with(args, env_var("TILLER_GROUP"))
 }
 
+/// Whether the tool `name` changes a page: these need a tab_id outside a
+/// panel chat, so a tool or script never changes the user's tab in front by
+/// leaving it out. Reading, finding and screenshots may still use that tab.
+pub fn changes_page(name: &str, args: &Value) -> bool {
+    match name {
+        "navigate" | "go_back" | "go_forward" | "reload" | "click" | "type" | "select" | "eval_js" | "run_task" => true,
+        "zoom" => args["level"].as_str().is_some_and(|l| !l.is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether the request comes from an agent panel chat, whose agent works on
+/// the page the user is looking at, the tab in front.
+pub fn in_chat() -> bool {
+    env_var("TILLER_CHAT").is_some()
+}
+
+/// Whether a new_tab call asks for its tab in front, as older callers did.
+fn asks_for_front(args: &Value) -> bool {
+    args["select"] == true || args["background"] == false
+}
+
 fn new_tab_params_with(args: &Value, env_group: Option<String>) -> Value {
-    let select = args["select"].as_bool().or_else(|| args["background"].as_bool().map(|b| !b)).unwrap_or(false);
-    let mut params = json!({ "select": select });
+    let mut params = json!({ "select": false });
     if let Some(url) = args["url"].as_str() {
         params["url"] = json!(url);
     }
@@ -715,13 +790,59 @@ mod tests {
     }
 
     #[test]
-    fn new_tab_selects_when_asked() {
-        assert_eq!(new_tab_params_with(&json!({ "select": true }), None)["select"], true);
-        // background as callers passed it before background was the default.
-        assert_eq!(new_tab_params_with(&json!({ "background": false }), None)["select"], true);
-        assert_eq!(new_tab_params_with(&json!({ "background": true }), None)["select"], false);
-        // select wins over background.
-        assert_eq!(new_tab_params_with(&json!({ "select": false, "background": false }), None)["select"], false);
+    fn new_tab_never_selects() {
+        for args in [
+            json!({ "select": true }),
+            json!({ "background": false }),
+            json!({ "select": true, "background": false }),
+            json!({ "background": true }),
+            json!({ "select": "yes" }),
+        ] {
+            assert_eq!(new_tab_params_with(&args, None)["select"], false, "{args}");
+        }
+    }
+
+    #[test]
+    fn page_changes_need_a_tab() {
+        for name in ["navigate", "go_back", "go_forward", "reload", "click", "type", "select", "eval_js"] {
+            assert!(changes_page(name, &json!({})), "{name}");
+        }
+        assert!(changes_page("zoom", &json!({ "level": "in" })));
+        for name in ["read_page", "find_text", "screenshot", "list_tabs", "new_tab", "zoom"] {
+            assert!(!changes_page(name, &json!({})), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_page_change_without_a_tab_is_refused() {
+        if in_chat() {
+            return;
+        }
+        // No Tiller answers for this profile, so the refusal comes without a
+        // tab list, and nothing reaches a page.
+        let mut browser = Browser { profile: Some("no such profile".into()), ..Default::default() };
+        match browser.call_tool("navigate", &json!({ "url": "a.com" })) {
+            Err(message) => assert!(message.starts_with("navigate changes a page"), "{message}"),
+            Ok(_) => panic!("navigate succeeded"),
+        }
+    }
+
+    #[test]
+    fn new_tab_notes_a_request_for_the_front() {
+        assert!(asks_for_front(&json!({ "select": true })));
+        assert!(asks_for_front(&json!({ "background": false })));
+        assert!(!asks_for_front(&json!({})));
+        assert!(!asks_for_front(&json!({ "select": false, "background": true })));
+    }
+
+    #[test]
+    fn select_tab_is_refused_without_a_request() {
+        // No connection is made: the error comes before any request.
+        let mut browser = Browser { profile: Some("no such profile".into()), ..Default::default() };
+        match browser.call_tool("select_tab", &json!({ "tab_id": 3 })) {
+            Err(message) => assert_eq!(message, NO_SELECTING),
+            Ok(_) => panic!("select_tab succeeded"),
+        }
     }
 
     #[test]

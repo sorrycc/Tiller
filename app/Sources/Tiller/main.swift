@@ -5,17 +5,18 @@ RenameMigration.run()
 ProfileMigration.run()
 
 // One Tiller runs every profile. When one is running already, it opens the
-// profile and links this launch was given, and comes forward.
+// profile and links this launch was given, and comes forward, unless the
+// `tiller` command started this launch in the background.
 if let running = Profiles.claimApp() {
     let profile = UserDefaults.standard.string(forKey: "profile")
     let urls = Launch.urls
     if profile != nil || !urls.isEmpty {
         let override = ProcessInfo.processInfo.environment["TILLER_SOCKET"].flatMap { $0.isEmpty ? nil : $0 }
         if let socket = override ?? Profiles.lastOpen.first.map({ Profiles.socketPath(for: $0.id) }) {
-            _ = ControlClient.open(profile: profile, urls: urls, socket: socket)
+            _ = ControlClient.open(profile: profile, urls: urls, show: !Launch.background, socket: socket)
         }
     }
-    NSRunningApplication(processIdentifier: running)?.activate()
+    if !Launch.background { NSRunningApplication(processIdentifier: running)?.activate() }
     exit(0)
 }
 SingleProcessMigration.run()

@@ -9,9 +9,8 @@ Tiller exposes one set of browser tools two ways: as an MCP server for agents an
 | Tool | What it does |
 |---|---|
 | `list_tabs` | Id, URL, title, loading state, whether the page is loaded, selection and tab group of every tab |
-| `new_tab` | Opens a URL or search in a new tab behind the selected one, in the task's tab group, and waits for it to load. `select` brings it to the front, `group` names its group; `background: false` from older callers selects it too |
-| `select_tab` | Brings a tab to the front |
-| `close_tab` | Closes a tab (the page may still ask to confirm) |
+| `new_tab` | Opens a URL or search in a new tab behind the selected one, in the task's tab group, waits for it to load and returns its id. `group` names its group. `select: true` and `background: false` from older callers are ignored, with a note in the result |
+| `close_tab` | Closes a tab behind the selected one (the page may still ask to confirm) |
 | `navigate` | Loads a URL or search and waits for the load |
 | `read_page` | Page text plus numbered links, buttons and fields, with their labels, values, checked, selected or expanded state and a dropdown's options. `viewport` keeps to what is visible without scrolling |
 | `click` | Real mouse click on an element's center by `ref` or CSS `selector` |
@@ -33,7 +32,14 @@ Tiller exposes one set of browser tools two ways: as an MCP server for agents an
 | `delete_schedule` | Removes a scheduled prompt by `id` |
 | `run_schedule` | Runs a scheduled prompt now, without moving its next run |
 
-Tools act on the selected tab unless given `tab_id`, and work in background tabs without bringing them to the front, so agents can each work in a tab of their own while you use another. Only `select_tab` and `new_tab` with `select` change the selected tab.
+Tools that read a page (`read_page`, `find_text`, `screenshot`) act on the selected tab unless given `tab_id`. Tools that change one (`navigate`, `go_back`, `go_forward`, `reload`, `click`, `type`, `select`, `eval_js`, `run_task`, `zoom` with a level, and `tiller stop`) are refused without a tab, naming the grouped tabs tools opened, so a script can't change your page by leaving the id out; an agent in the panel, which works on the page you're looking at, still may. All tools work in background tabs without bringing them to the front, so agents can each work in a tab of their own while you use another. Nothing an agent or the `tiller` command does changes the selected tab or takes the keyboard: only you do, by clicking a tab, a keyboard shortcut or a menu. An agent keeps the id `new_tab` returned and passes it to every later call, since the selected tab may change under it. The app holds to this whatever the caller, so older tools and requests straight to the control socket can't bring a tab forward either:
+
+- `select_tab`, `tiller select` and the socket's `tabs.select` are refused, with a message pointing to `tab_id` or `--tab <id>`.
+- `new_tab`, `tiller new`, `dup`, `reopen`, `source` and `tiller extensions options` always open their tab behind the selected one.
+- `close_tab` and `tiller close` refuse the selected tab, and `--others` and `--right` refuse when the selected tab would be among those closing, since another tab would come to the front. Nothing closes then.
+- `tiller print` and `tiller devtools` are refused, since the print dialog and Developer Tools take the keyboard; `tiller --tab <id> pdf` saves a page in the background.
+- Nothing brings a profile or its window forward or switches the profile shown. `tiller profile open` and `profile new` open a profile out of sight, and URLs a request hands an open profile (`app.open`, `app.profile.open`) open behind its selected tab; `show: true` from older callers is ignored. `tiller profile show`, `tiller show`, `show find`, `show downloads`, `show fullscreen` and `show settings` are refused with what to use instead, as are the socket's `app.profile.show` and `window.show`, `window.find`, `window.downloads`, `window.fullscreen` and `window.settings`; opening Settings would show a hidden Tiller's windows with it, so `tiller settings` reads and changes settings instead. `tiller show agent` slides the panel in or out, leaving the keyboard where it was.
+- Links and `window.open` tabs that a page opens within 5 seconds of a tool's click, typing or script open behind the selected tab, even when the page is the selected one, and a sized popup, as a sign-in window, shows without taking the keyboard. Your own clicks open tabs as they ask, except one in that same page within those 5 seconds, whose tab also opens behind: Tiller can't yet tell your click from the tool's there.
 
 New tabs go into a [tab group](browser.md#agent-tab-groups): `group` names one; otherwise a panel chat's tabs share the chat's group, found by `TILLER_CHAT`, and the rest go to the shared Agent group. Tabs their pages open join them and stay behind the selected tab.
 
@@ -67,12 +73,12 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"r
 
 ### Profiles and Tiller
 
-A command acts on the profile `--profile` names, by name in any case or by id, or else on `TILLER_PROFILE`'s, or the one used last. When that profile isn't open, `tiller` opens it, in the background, and when Tiller isn't running it starts Tiller with it, then waits for the profile, up to 40 seconds. `TILLER_SOCKET` names a socket to use instead and turns this off.
+A command acts on the profile `--profile` names, by name in any case or by id, or else on `TILLER_PROFILE`'s, or the one used last. When that profile isn't open, `tiller` opens it, in the background, and when Tiller isn't running it starts Tiller with it, then waits for the profile, up to 40 seconds. Either way the window opens behind other apps' windows and Tiller doesn't come forward or take the keyboard. `TILLER_SOCKET` names a socket to use instead and turns this off.
 
 ```sh
 tiller profiles                    # * marks the one used last; open ones show their tabs
-tiller profile new Work            # creates it and opens it; --no-open only creates it
-tiller profile open Work           # opens it, or brings its window forward
+tiller profile new Work            # creates it and opens it out of sight; --no-open only creates it
+tiller profile open Work           # opens it out of sight; you bring it forward from the rail
 tiller profile rename Work Office
 tiller profile color Office teal   # or auto for one from its place
 tiller profile label Office 🚀     # no label brings the initials back
@@ -83,9 +89,7 @@ tiller profile-tabs on             # every open profile in one window, with a ra
 tiller tabs --all                  # every open profile's tabs
 tiller --profile work read         # any command, on that profile
 tiller status                      # version, data folder, profiles, app-wide settings
-tiller show                        # brings the window forward
 tiller show agent --chat <id>      # the agent panel, with that chat; --hide hides it
-tiller show downloads              # also: show find <text>, show fullscreen, show settings Agent
 tiller default-browser [--make]    # macOS asks to confirm
 tiller update                      # in released builds
 tiller quit
@@ -97,37 +101,38 @@ Profile requests go to any open profile's control socket, which answers for Till
 
 ```sh
 tiller tabs                        # * marks the selected tab, [name] an agent tab group
-tiller new example.com             # opens a tab behind the selected one, waits for the load
+tiller new example.com             # opens a tab behind the selected one, waits, prints its id first
 tiller new --group docs a.com      # in the tab group "docs" (or set TILLER_GROUP)
-tiller new --select example.com    # brings the new tab to the front
-tiller read --tab 12               # any command works on a background tab by id
-tiller read                        # text, then [ref] lines for links, buttons and fields
-tiller click 3
-tiller type 5 "hello" --submit
-tiller type --selector '#q' hi     # CSS selector instead of a ref
-tiller choose 7 "Business"         # a dropdown's option, by label or value
-tiller click 4 --read              # and print the page afterwards
+tiller --tab 12 read               # any command works on a background tab by id
+tiller --tab 12 click 3            # keep passing the id: the selected tab may change meanwhile
+tiller read                        # the selected tab: text, then [ref] lines for links, buttons and fields
+tiller --tab 12 click 3            # changing a page needs --tab, outside the agent panel
+tiller --tab 12 type 5 "hello" --submit
+tiller --tab 12 type --selector '#q' hi  # CSS selector instead of a ref
+tiller --tab 12 choose 7 "Business" # a dropdown's option, by label or value
+tiller --tab 12 click 4 --read    # and print the page afterwards
 tiller read --viewport             # only what is on screen
 tiller find "free shipping"        # how often the text appears, with context
-tiller run "Search flights from Zurich to London on 20 September"
+tiller --tab 12 run "Search flights from Zurich to London on 20 September"
 tiller screenshot -o page.jpg      # prints the path; a temp file without -o
 tiller pdf -o page.pdf             # the page as a PDF
-tiller eval 'document.title'
-tiller back                        # also forward, reload and stop
-tiller zoom in                     # in, out or reset; without one, prints the zoom
-tiller dup                         # duplicates the tab, after it
+tiller --tab 12 eval 'document.title'
+tiller --tab 12 back                # also forward, reload and stop
+tiller --tab 12 zoom in             # in, out or reset; without one, prints the zoom
+tiller dup                         # duplicates the tab, after it, behind the selected one
 tiller move 4 1                    # tab 4 to the first place
-tiller close 2                     # --others or --right closes those instead
+tiller close 2                     # not the selected tab; --others or --right closes those instead
 tiller closed                      # the recently closed tabs
-tiller reopen                      # the last one, where it was
-tiller source                      # also devtools and print
+tiller reopen                      # the last one, where it was, behind the selected one
+tiller source                      # the page's source in a new tab, behind the selected one
 ```
+
+`tiller read 12` and the like fail with a pointer to `tiller --tab 12 read`: a page command's tab comes with `--tab`, never as a word. `tiller select 12` fails the same way, naming `tiller --tab 12 read`.
 
 | Command | Tool or request |
 |---|---|
 | `tabs` | `list_tabs` |
-| `new [url] [--select] [--group <name>]` | `new_tab` |
-| `select <tab>` | `select_tab` |
+| `new [url] [--group <name>]` | `new_tab` |
 | `close [tab] [--others \| --right]` | `close_tab`, or `tabs.close_others` and `tabs.close_right` |
 | `go <url>` | `navigate` |
 | `back`, `forward`, `reload` | `go_back`, `go_forward`, `reload` |
@@ -142,10 +147,12 @@ tiller source                      # also devtools and print
 | `pdf [-o file]` | DevTools' `Page.printToPDF` |
 | `eval <expression>` | `eval_js` |
 | `zoom [in \| out \| reset]` | `zoom` |
-| `dup [tab] [--background]` | `tabs.duplicate` |
+| `dup [tab]` | `tabs.duplicate` |
 | `move <tab> <place>` | `tabs.move` |
-| `closed`, `reopen [--background]` | `tabs.closed`, `tabs.reopen` |
-| `source [--background]`, `devtools`, `print` | `tabs.source`, `tabs.devtools`, `tabs.print` |
+| `closed`, `reopen` | `tabs.closed`, `tabs.reopen` |
+| `source` | `tabs.source` |
+
+`select`, `--select`, `print` and `devtools` are refused, as above. `--background`, which older scripts pass to `dup`, `reopen` and `source`, is still accepted and changes nothing.
 
 `--tab <id>` acts on another tab than the selected one. `--read` after `click`, `type` or `choose` prints the page afterwards. Refs are stored in the page, so a `read` in one call and a `click` in the next agree.
 

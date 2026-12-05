@@ -79,11 +79,11 @@ swift test --package-path app -Xlinker -L"$PWD/target/debug"
 Agents in the panel use Tiller's browser tools automatically. External agents and scripts can use the MCP server at `build/Tiller.app/Contents/MacOS/tiller_mcp`, or the `tiller` command-line tool, installed from Tiller > Install Command Line Tool…:
 
 ```sh
-tiller new example.com      # open a tab and wait for the load
-tiller read                 # page text with numbered links, buttons and fields
-tiller click 3
-tiller type 5 "hello" --submit
-tiller run "Find one-way flights from Zurich to London on 20 September"
+tiller new example.com      # open a tab behind yours, wait, print its id (say 12)
+tiller --tab 12 read        # page text with numbered links, buttons and fields
+tiller --tab 12 click 3
+tiller --tab 12 type 5 "hello" --submit
+tiller --tab 12 run "Find one-way flights from Zurich to London on 20 September"
 tiller --profile work history github  # what the menus and Settings do, by area
 tiller agent send "Summarize this page"
 ```

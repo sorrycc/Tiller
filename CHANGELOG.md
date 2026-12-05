@@ -9,7 +9,22 @@ beta shows what `## Unreleased` holds at the time.
 
 - Right-clicking an image now offers **Copy Image**, which puts the picture itself on the clipboard.
 - Tabs that agents and `tiller new` open now stay behind your tab, so your page and keyboard stay put.
-- `tiller new --select` and `new_tab` with `select` bring the new tab to the front when you want it.
+- Agents and `tiller` never bring a tab to the front now; only your clicks, keys and menus change it.
+- `tiller select` and the agents' `select_tab` are gone; pass the tab's id with `--tab` or `tab_id`.
+- `tiller dup`, `reopen`, `source` and `extensions options` always open their tab behind yours.
+- `tiller close` won't close the tab in front, so another tab never jumps forward in its place.
+- `tiller print` and `tiller devtools` now refuse, since they take the keyboard; `tiller pdf` still works.
+- `tiller read 132` now tells you to run `tiller --tab 132 read` instead of failing vaguely.
+- `tiller go`, `click`, `type`, `eval` and other commands that change a page now need `--tab`.
+- Without `--tab`, those commands refuse and list the tabs agents opened, so your page stays untouched.
+- External agents' MCP tools that change a page need `tab_id` too; agents in the panel still use your tab.
+- Tabs and popups a page opens right after an agent's click stay behind, even on the tab in front.
+- Starting Tiller from `tiller` leaves its window behind other apps without taking the keyboard.
+- `tiller profile open` and `profile new` open a profile out of sight, leaving the one you see in front.
+- `tiller profile show` and `tiller show` are gone; bring a profile forward from the rail or **Profiles** menu.
+- `tiller show find`, `show downloads` and `show fullscreen` now refuse and say what to use instead.
+- `tiller show settings` now refuses, since Settings opens on screen; use **Tiller > Settings…** or `tiller settings`.
+- `tiller show agent` no longer moves your keyboard focus into the panel.
 - Agent tabs sit in a group with a colored header, in the tab row and the sidebar alike.
 - A panel chat keeps its tabs in one group across turns; other agent tabs share the **Agent** group.
 - `tiller new --group <name>`, or `TILLER_GROUP`, opens tabs in a group of their own for one task.
@@ -18,6 +33,7 @@ beta shows what `## Unreleased` holds at the time.
 - `tiller tabs` shows each agent tab's group, and groups come back after a relaunch or Cmd+Shift+T.
 - A sign-in popup from an agent's background tab no longer takes the keyboard from the page you're on.
 - Opening a closed profile from `tiller` no longer brings Tiller or that profile's window to the front.
+- Links sent to a closed profile from `tiller` open behind the tab it had selected, which stays in front.
 
 ## 0.5.4
 

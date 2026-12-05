@@ -110,6 +110,20 @@ pub fn show_window_of_without_focus(view: *mut std::ffi::c_void) {
     }
 }
 
+/// Whether `view`, a browser's `NSView`, or a view holding it is hidden, as
+/// a tab's is while another is selected.
+pub fn is_view_hidden(view: *mut std::ffi::c_void) -> bool {
+    if view.is_null() {
+        return false;
+    }
+    let view = view.cast::<AnyObject>();
+    // SAFETY: CEF hands out the browser's live NSView, on the main thread.
+    unsafe {
+        let hidden: Bool = msg_send![view, isHiddenOrHasHiddenAncestor];
+        hidden.as_bool()
+    }
+}
+
 /// Takes the window holding `view`, a browser's `NSView`, off the screen.
 pub fn hide_window_of(view: *mut std::ffi::c_void) {
     if view.is_null() {

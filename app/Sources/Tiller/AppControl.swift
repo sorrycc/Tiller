@@ -94,6 +94,14 @@ enum ControlJobs {
 /// waiting on jobs.
 @MainActor
 enum AppControl {
+    /// Why a request can't bring a profile, its window or its tabs forward:
+    /// only the user changes what is in front.
+    static let noRevealing = """
+        Tiller doesn't bring a profile, its window or its tabs to the front for the tiller command: only the user does, \
+        by clicking its square on the rail, choosing it in the Profiles menu or clicking Tiller in the Dock. \
+        Its tabs work behind: `tiller --profile <name> --tab <id> read`.
+        """
+
     static func control(_ method: String, params: [String: Any], profile: ProfileContext?) throws -> Any {
         switch method {
         case "jobs.wait":
@@ -118,19 +126,23 @@ enum AppControl {
         case "app.profile.new":
             guard let name = params["name"] as? String else { throw ControlError("a new profile needs a name") }
             let created = try wrap { try Profiles.create(named: name) }
+            // Out of sight, as every profile a request opens; `show` is ignored.
             if params["open"] as? Bool ?? true {
-                ProfileContext.open(created.id, reveal: params["show"] as? Bool ?? true)
+                ProfileContext.openOutOfSight(created.id, urls: [])
             }
             return describe(Profiles.profile(created.id) ?? created)
-        case "app.profile.open", "app.profile.show":
+        case "app.profile.open":
+            // Out of sight, with `urls` behind; `show: true` from older
+            // callers is ignored.
             let found = try find(params)
-            let urls = params["urls"] as? [String] ?? []
-            if let open = ProfileContext.opened(found.id), params["show"] as? Bool == false {
-                urls.forEach { open.window?.openInNewTab($0, background: true) }
-            } else {
-                ProfileContext.open(found.id, urls: urls, reveal: params["show"] as? Bool ?? true)
+            ProfileContext.openOutOfSight(found.id, urls: params["urls"] as? [String] ?? [])
+            var result = describe(found)
+            if params["show"] as? Bool == true {
+                result["note"] = "it opened out of sight: \(noRevealing)"
             }
-            return describe(found)
+            return result
+        case "app.profile.show":
+            throw ControlError("\(try find(params).name) wasn't brought forward: \(noRevealing)")
         case "app.profile.close":
             let found = try find(params)
             guard let open = ProfileContext.opened(found.id) else { throw ControlError("\(found.name) isn't open") }
@@ -315,7 +327,8 @@ enum AppControl {
                 throw ControlError("\(manifest.name) isn't running, so its options page can't open")
             }
             guard let window = profile?.window else { throw ControlError("no browser window is open") }
-            window.openInNewTab(url, background: params["background"] as? Bool ?? false)
+            // Behind the selected tab, as every tab a request opens.
+            window.openInNewTab(url, background: true)
             return ["opened": url]
         default:
             throw ControlError("unknown method \(method)")

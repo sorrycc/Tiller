@@ -11,6 +11,7 @@ use std::{
         OnceLock,
         atomic::{AtomicI32, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// Mirrors `TillerBrowserCallbacks` in tiller_core.h.
@@ -74,7 +75,15 @@ struct Entry {
     unloading: bool,
     /// The page is using the camera or the microphone.
     media_access: bool,
+    /// When a tool last sent the page a DevTools command, as a click or a
+    /// script (see `driven`).
+    driven: Option<Instant>,
 }
+
+/// How long after a tool's DevTools command the tabs and popups a page opens
+/// stay behind. Chromium lets a page open windows for five seconds after a
+/// click, so whatever a tool's click opens comes within it.
+const DRIVEN_FOR: Duration = Duration::from_secs(5);
 
 /// A DevTools call waiting for its result.
 struct PendingCall {
@@ -348,6 +357,7 @@ pub fn create(context_id: i32, tab_id: i32, parent_view: *mut c_void, width: i32
             closing: false,
             unloading: false,
             media_access: false,
+            driven: None,
         })
     });
     if blank_first {
@@ -644,6 +654,7 @@ pub fn devtools_send(context: i32, tab_id: i32, message_id: i32, message: &str, 
     }
 
     DEVTOOLS_CALLS.with_borrow_mut(|calls| calls.insert(message_id, PendingCall { browser_id: id, purpose: CallPurpose::Socket(token) }));
+    BROWSERS.with_borrow_mut(|map| map.get_mut(&id).map(|e| e.driven = Some(Instant::now())));
     if host.send_dev_tools_message(Some(message.as_bytes())) == 0 {
         DEVTOOLS_CALLS.with_borrow_mut(|calls| calls.remove(&message_id));
         ipc::reply_error(token, "DevTools message was rejected");
@@ -835,6 +846,25 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> {
             Some(TillerPermissionHandler::new())
         }
+
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(TillerFocusHandler::new())
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct TillerFocusHandler;
+
+    impl FocusHandler {
+        /// A tab behind the selected one doesn't take the keyboard: Chromium
+        /// focuses a new browser as it is created and as it navigates, which
+        /// would take the window's keyboard from the page or field the user
+        /// is in. Its view is hidden until the tab is selected.
+        fn on_set_focus(&self, browser: Option<&mut Browser>, _source: FocusSource) -> c_int {
+            let Some(host) = browser.and_then(|b| b.host()) else { return 0 };
+            crate::app_mac::is_view_hidden(host.window_handle()).into()
+        }
     }
 }
 
@@ -933,6 +963,15 @@ wrap_jsdialog_handler! {
     }
 }
 
+/// Whether a tool is driving browser `id`'s page: it sent the page a
+/// DevTools command within `DRIVEN_FOR`. The tabs such a page opens stay
+/// behind, and its popups show without the keyboard, even when it is the
+/// selected tab, since the click or script that opened them wasn't the
+/// user's.
+fn driven(id: i32) -> bool {
+    BROWSERS.with_borrow(|map| map.get(&id).and_then(|e| e.driven)).is_some_and(|at| at.elapsed() < DRIVEN_FOR)
+}
+
 /// Asks the Swift side to open `url` in a new tab.
 fn open_in_tab(browser: Option<&mut Browser>, url: Option<&CefString>, background: bool) {
     // A link inside a native popup opens in its opener's window.
@@ -1028,6 +1067,7 @@ wrap_request_handler! {
                 | WindowOpenDisposition::NEW_POPUP => false,
                 _ => return 0,
             };
+            let background = background || browser.as_deref().is_some_and(|b| driven(b.identifier()));
             open_in_tab(browser, target_url, background);
             1
         }
@@ -1495,9 +1535,8 @@ wrap_life_span_handler! {
         ) -> i32 {
             if target_disposition == WindowOpenDisposition::NEW_POPUP {
                 let opener_id = browser.as_deref().map(|b| b.identifier()).unwrap_or(0);
-                let behind = tab_callbacks_for(browser)
-                    .and_then(|cb| cb.popup_behind.map(|f| unsafe { f(cb.ctx) }))
-                    .unwrap_or(false);
+                let behind = driven(opener_id)
+                    || tab_callbacks_for(browser).and_then(|cb| cb.popup_behind.map(|f| unsafe { f(cb.ctx) })).unwrap_or(false);
                 if let Some(info) = window_info {
                     info.parent_view = std::ptr::null_mut();
                     info.runtime_style = RuntimeStyle::ALLOY;
@@ -1510,11 +1549,11 @@ wrap_life_span_handler! {
                 // Let CEF create the popup, preserving opener and request context.
                 return 0;
             }
-            let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
             // Let CEF create the page in a new tab so `window.open` returns
             // its window, for pages that navigate it afterwards.
             let mut browser = browser;
             let opener_id = browser.as_deref().map(|b| b.identifier()).unwrap_or(0);
+            let background = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB || driven(opener_id);
             let opener = tab_callbacks_for(browser.as_deref_mut());
             if let Some(info) = window_info && let Some(client) = client
                 && let Some(cb) = opener
@@ -1583,6 +1622,7 @@ wrap_life_span_handler! {
                         closing: false,
                         unloading: false,
                         media_access: false,
+                        driven: None,
                     })
                 });
                 // The page may have started, or even committed, before the

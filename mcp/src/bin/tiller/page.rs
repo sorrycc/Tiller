@@ -9,7 +9,10 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tiller_mcp::browser::{Browser, Output, ProfileList};
+use tiller_mcp::browser::{Browser, NO_SELECTING, Output, ProfileList, in_chat};
+
+/// Page commands that take no words, whose tab comes with --tab.
+const NO_WORDS: &[&str] = &["read", "back", "forward", "reload", "stop", "screenshot", "pdf", "source", "reopen", "devtools", "print", "zoom"];
 
 pub fn run(cx: &Context) -> Result<(), Error> {
     if cx.wants_help() {
@@ -19,6 +22,26 @@ pub fn run(cx: &Context) -> Result<(), Error> {
     let command = args.words[0].as_str();
     let positional = args.rest(1);
     let tab = args.number::<i64>("tab")?;
+
+    // Nothing brings a tab to the front, whatever the command or option.
+    if command == "select" {
+        return Err(usage(match positional {
+            [word] if word.parse::<i64>().is_ok() => {
+                format!("there is no select, and tab {word} stays where it is: run `tiller --tab {word} read`, and pass --tab {word} to every command for it. {NO_SELECTING}")
+            }
+            _ => format!("there is no select: {NO_SELECTING}"),
+        }));
+    }
+    if args.has("select") {
+        return Err(usage(format!("--select is gone, and nothing opened: new tabs always open behind yours. {NO_SELECTING}")));
+    }
+    // `tiller read 132`, a common slip for `tiller --tab 132 read`.
+    if let [word] = positional
+        && word.parse::<i64>().is_ok()
+        && NO_WORDS.contains(&command)
+    {
+        return Err(usage(format!("{command} takes its tab as --tab, not as a word: run `tiller --tab {word} {command}`")));
+    }
 
     // Commands that aren't one of tiller_mcp's tools.
     match (command, positional) {
@@ -45,6 +68,9 @@ pub fn run(cx: &Context) -> Result<(), Error> {
         }
         ("stop" | "devtools" | "print" | "source" | "dup" | "reopen", []) => {
             let mut browser = cx.browser()?;
+            if command == "stop" && tab.is_none() && !in_chat() {
+                return Err(failed(browser.needs_tab("stop")));
+            }
             let method = match command {
                 "stop" => "tabs.stop",
                 "devtools" => "tabs.devtools",
@@ -54,8 +80,9 @@ pub fn run(cx: &Context) -> Result<(), Error> {
                 _ => "tabs.reopen",
             };
             let mut params = json!({ "tab_id": tab });
+            // Behind the selected tab, which an older Tiller needs telling.
             if matches!(command, "source" | "dup" | "reopen") {
-                params["select"] = json!(!args.has("background"));
+                params["select"] = json!(false);
             }
             let mut value = request(&mut browser, method, params)?;
             // A new tab: print it once its page has loaded.
@@ -69,7 +96,7 @@ pub fn run(cx: &Context) -> Result<(), Error> {
         }
         ("dup", [id]) => {
             let mut browser = cx.browser()?;
-            let params = json!({ "tab_id": parse_number::<i64>(id, "tab")?, "select": !args.has("background") });
+            let params = json!({ "tab_id": parse_number::<i64>(id, "tab")?, "select": false });
             let value = request(&mut browser, "tabs.duplicate", params)?;
             let value = match value["id"].as_i64() {
                 Some(id) => browser.wait_for_load(id).map_err(failed)?,
@@ -111,9 +138,9 @@ pub fn run(cx: &Context) -> Result<(), Error> {
             call.insert("url".into(), json!(url));
             "new_tab"
         }
-        ("select" | "close", [tab]) => {
+        ("close", [tab]) => {
             call.insert("tab_id".into(), json!(parse_number::<i64>(tab, "tab")?));
-            if command == "select" { "select_tab" } else { "close_tab" }
+            "close_tab"
         }
         ("go", [url]) => {
             call.insert("url".into(), json!(url));
@@ -176,7 +203,7 @@ pub fn run(cx: &Context) -> Result<(), Error> {
             "eval_js"
         }
         (
-            "tabs" | "new" | "select" | "close" | "go" | "back" | "forward" | "reload" | "read" | "click" | "type" | "choose" | "find"
+            "tabs" | "new" | "close" | "go" | "back" | "forward" | "reload" | "read" | "click" | "type" | "choose" | "find"
             | "zoom" | "run" | "screenshot" | "eval" | "stop" | "devtools" | "print" | "source" | "dup" | "move" | "closed" | "reopen"
             | "pdf",
             _,
@@ -188,9 +215,7 @@ pub fn run(cx: &Context) -> Result<(), Error> {
     if let Some(selector) = selector {
         call.insert("selector".into(), json!(selector));
     }
-    for (flag, key) in
-        [("append", "append"), ("submit", "submit"), ("background", "background"), ("viewport", "viewport"), ("select", "select")]
-    {
+    for (flag, key) in [("append", "append"), ("submit", "submit"), ("viewport", "viewport")] {
         if args.has(flag) {
             call.insert(key.into(), json!(true));
         }
@@ -254,10 +279,13 @@ pub fn run(cx: &Context) -> Result<(), Error> {
             Value::Null => println!("undefined"),
             other => println!("{}", serde_json::to_string_pretty(other).unwrap_or_default()),
         },
-        // new_tab, select_tab, navigate, back, forward, reload, click, and
-        // type with --submit return the tab's info.
+        // new_tab, navigate, back, forward, reload, click, and type with
+        // --submit return the tab's info.
         _ => {
             println!("{}", tab_line(&value));
+            if tool == "new_tab" {
+                eprintln!("It opened behind yours. Pass its id to every later command: tiller --tab {} read", value["id"]);
+            }
             if let Some(selected) = value["selected"].as_str() {
                 println!("selected {}", json!(selected));
             }

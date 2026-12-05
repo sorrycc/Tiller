@@ -263,8 +263,8 @@ Usage: tiller extensions [command]
   add <folder or .crx>      Add an unpacked folder or a CRX package
   on <id>, off <id>         Turn an extension on or off
   pin <id>, unpin <id>      Keep its button in the toolbar, or not
-  options <id>              Open its options page in a new tab
-  rm <id>                   Remove it
+  options <id>              Open its options page in a new tab, behind yours
+  rm <id>                  Remove it
 
 <id> is the extension's id or its name. Changes load at Tiller's next launch,
 for every profile.
@@ -283,7 +283,7 @@ pub fn extensions(cx: &Context) -> Result<(), Error> {
         [command, id] => match command.as_str() {
             "on" | "off" => ("extensions.enable", json!({ "id": id, "on": command == "on" })),
             "pin" | "unpin" => ("extensions.pin", json!({ "id": id, "on": command == "pin" })),
-            "options" => ("extensions.options", json!({ "id": id, "background": cx.args.has("background") })),
+            "options" => ("extensions.options", json!({ "id": id, "background": true })),
             "rm" | "remove" => ("extensions.remove", json!({ "id": id })),
             _ => return Err(no_command("extensions")),
         },
